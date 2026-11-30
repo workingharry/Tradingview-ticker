@@ -1367,7 +1367,7 @@ if (typeof globalThis !== "undefined") {
       allDrawBtns[dti].classList.toggle("active", allDrawBtns[dti].getAttribute("data-tool") === "cursor");
     }
     var dwc = document.getElementById("drawingCanvas");
-    if (dwc) dwc.classList.remove("drawing-active");
+    if (dwc) dwc.classList.remove("drawing-active", "interactive", "cursor-pointer", "cursor-move", "cursor-ns-resize");
   }
 
   function restorePriceLinesForSymbol(sym) {
@@ -10218,6 +10218,89 @@ function initEventListeners() {
     }
   }
 
+  function hitTestRiskRewardBox(x, y, options) {
+    var allowCloseBtn = Boolean(options && options.allowCloseBtn);
+    for (var k = drawings.length - 1; k >= 0; k--) {
+      var rd = drawings[k];
+      if (!rd || rd.type !== "risk-reward") continue;
+      if (allowCloseBtn && typeof rd.closeBtnX === "number" && isFinite(rd.closeBtnX) && typeof rd.closeBtnY === "number" && isFinite(rd.closeBtnY) && Math.hypot(x - rd.closeBtnX, y - rd.closeBtnY) <= 14) {
+        return { index: k, drawing: rd, hit: "close" };
+      }
+      if (typeof rd.boxLeft === "number" && isFinite(rd.boxLeft) && typeof rd.boxRight === "number" && isFinite(rd.boxRight) && x >= rd.boxLeft && x <= rd.boxRight) {
+        if (typeof rd.targetHandleY === "number" && isFinite(rd.targetHandleY) && Math.abs(y - rd.targetHandleY) <= 10) {
+          return { index: k, drawing: rd, hit: "target" };
+        }
+        if (typeof rd.stopHandleY === "number" && isFinite(rd.stopHandleY) && Math.abs(y - rd.stopHandleY) <= 10) {
+          return { index: k, drawing: rd, hit: "stop" };
+        }
+        var yEntCoord = candlestickSeries ? candlestickSeries.priceToCoordinate(rd.entryPrice) : null;
+        if (yEntCoord !== null && isFinite(yEntCoord) && Math.abs(y - yEntCoord) <= 10) {
+          return { index: k, drawing: rd, hit: "entry" };
+        }
+        var bMinY = Math.min(rd.targetTop || 0, rd.stopTop || 0);
+        var bMaxY = Math.max((rd.targetTop || 0) + (rd.targetHeight || 0), (rd.stopTop || 0) + (rd.stopHeight || 0));
+        if (y >= bMinY && y <= bMaxY) {
+          return { index: k, drawing: rd, hit: "body" };
+        }
+      }
+    }
+    return null;
+  }
+
+  function startRiskRewardDrag(hit, x, y, price) {
+    var rd = hit.drawing;
+    if (hit.hit === "target" || hit.hit === "stop" || hit.hit === "entry") {
+      isDraggingHandle = { drawing: rd, handle: hit.hit };
+      return;
+    }
+    isDraggingHandle = {
+      drawing: rd,
+      handle: "body",
+      startX: x,
+      startY: y,
+      origPrice: price || rd.entryPrice,
+      origTime: rd.time,
+      origEntry: rd.entryPrice,
+      origTarget: rd.targetPrice,
+      origStop: rd.stopPrice
+    };
+  }
+
+  function updateDrawingHoverState(mx, my) {
+    if (!drawingCanvas) return;
+    if (currentDrawTool !== "cursor" && currentDrawTool !== "risk-reward") {
+      if (!drawingCanvas.classList.contains("interactive")) {
+        drawingCanvas.classList.add("interactive");
+      }
+      drawingCanvas.classList.remove("cursor-pointer", "cursor-move", "cursor-ns-resize");
+      return;
+    }
+    if (drawings.length === 0 && !isDraggingHandle) {
+      var isEmptyInteractive = currentDrawTool === "risk-reward";
+      if (drawingCanvas.classList.contains("interactive") !== isEmptyInteractive) {
+        drawingCanvas.classList.toggle("interactive", isEmptyInteractive);
+      }
+      drawingCanvas.classList.remove("cursor-move", "cursor-ns-resize", "cursor-pointer");
+      return;
+    }
+    var hoverState = "none";
+    if (isDraggingHandle) {
+      hoverState = isDraggingHandle.handle === "body" ? "body" : "handle";
+    } else {
+      var hit = hitTestRiskRewardBox(mx, my, { allowCloseBtn: currentDrawTool === "cursor" });
+      if (hit) {
+        hoverState = (hit.hit === "close" || hit.hit === "body") ? hit.hit : "handle";
+      }
+    }
+    var isInteractive = currentDrawTool === "risk-reward" || hoverState !== "none";
+    if (drawingCanvas.classList.contains("interactive") !== isInteractive) {
+      drawingCanvas.classList.toggle("interactive", isInteractive);
+    }
+    drawingCanvas.classList.toggle("cursor-pointer", hoverState === "close");
+    drawingCanvas.classList.toggle("cursor-ns-resize", hoverState === "handle");
+    drawingCanvas.classList.toggle("cursor-move", hoverState === "body");
+  }
+
   if (drawingCanvas) {
     function resolveDrawingPointer(e) {
       var rect = drawingCanvas.getBoundingClientRect();
@@ -10282,53 +10365,27 @@ function initEventListeners() {
       var x = pt.x, y = pt.y, price = pt.price, time = pt.time;
 
       if (currentDrawTool === "cursor") {
-        for (var k = drawings.length - 1; k >= 0; k--) {
-          var rd = drawings[k];
-          if (rd.type === "risk-reward") {
-            if (rd.closeBtnX && rd.closeBtnY && Math.hypot(x - rd.closeBtnX, y - rd.closeBtnY) <= 14) {
-              drawings.splice(k, 1);
-              saveDrawingsForActiveSymbol();
-              if (drawingCanvas) drawingCanvas.classList.remove("interactive", "cursor-move", "cursor-ns-resize", "cursor-pointer");
-              renderDrawingCanvas();
-              return;
-            }
-            if (rd.boxLeft && rd.boxRight && x >= rd.boxLeft && x <= rd.boxRight) {
-              if (Math.abs(y - rd.targetHandleY) <= 10) {
-                isDraggingHandle = { drawing: rd, handle: "target" };
-                return;
-              }
-              if (Math.abs(y - rd.stopHandleY) <= 10) {
-                isDraggingHandle = { drawing: rd, handle: "stop" };
-                return;
-              }
-              var yEntCoord = candlestickSeries ? candlestickSeries.priceToCoordinate(rd.entryPrice) : null;
-              if (yEntCoord !== null && Math.abs(y - yEntCoord) <= 10) {
-                isDraggingHandle = { drawing: rd, handle: "entry" };
-                return;
-              }
-              var bMinY = Math.min(rd.targetTop || 0, rd.stopTop || 0);
-              var bMaxY = Math.max((rd.targetTop || 0) + (rd.targetHeight || 0), (rd.stopTop || 0) + (rd.stopHeight || 0));
-              if (y >= bMinY && y <= bMaxY) {
-                isDraggingHandle = {
-                  drawing: rd,
-                  handle: "body",
-                  startX: x,
-                  startY: y,
-                  origPrice: price || rd.entryPrice,
-                  origTime: rd.time,
-                  origEntry: rd.entryPrice,
-                  origTarget: rd.targetPrice,
-                  origStop: rd.stopPrice
-                };
-                return;
-              }
-            }
+        var cursorHit = hitTestRiskRewardBox(x, y, { allowCloseBtn: true });
+        if (cursorHit) {
+          if (cursorHit.hit === "close") {
+            drawings.splice(cursorHit.index, 1);
+            saveDrawingsForActiveSymbol();
+            if (drawingCanvas) drawingCanvas.classList.remove("interactive", "cursor-move", "cursor-ns-resize", "cursor-pointer");
+            renderDrawingCanvas();
+            return;
           }
+          startRiskRewardDrag(cursorHit, x, y, price);
+          return;
         }
         return;
       }
 
       if (currentDrawTool === "risk-reward") {
+        var existingRrHit = hitTestRiskRewardBox(x, y, { allowCloseBtn: false });
+        if (existingRrHit) {
+          startRiskRewardDrag(existingRrHit, x, y, price);
+          return;
+        }
         if (price) {
           var targetP = price * 1.15;
           var stopP = price * 0.94;
@@ -10341,6 +10398,8 @@ function initEventListeners() {
           });
           saveDrawingsForActiveSymbol();
           renderDrawingCanvas();
+          resetDrawToolToCursor();
+          updateDrawingHoverState(x, y);
         }
       } else if (currentDrawTool === "ruler") {
         if (!drawingInProgress) {
@@ -10446,26 +10505,15 @@ function initEventListeners() {
     });
 
     drawingCanvas.addEventListener("dblclick", function(e) {
+      if (currentDrawTool !== "cursor" && currentDrawTool !== "risk-reward") return;
       var rect = drawingCanvas.getBoundingClientRect();
       var x = e.clientX - rect.left;
       var y = e.clientY - rect.top;
-      for (var k = drawings.length - 1; k >= 0; k--) {
-        var rd = drawings[k];
-        if (rd.type === "risk-reward") {
-          if (rd.closeBtnX && rd.closeBtnY && Math.hypot(x - rd.closeBtnX, y - rd.closeBtnY) <= 14) {
-            return;
-          }
-          if (rd.boxLeft && rd.boxRight && x >= rd.boxLeft && x <= rd.boxRight) {
-            var bMinY = Math.min(rd.targetTop || 0, rd.stopTop || 0);
-            var bMaxY = Math.max((rd.targetTop || 0) + (rd.targetHeight || 0), (rd.stopTop || 0) + (rd.stopHeight || 0));
-            if (y >= bMinY && y <= bMaxY) {
-              e.preventDefault();
-              isDraggingHandle = null;
-              openRrEditModal(rd);
-              return;
-            }
-          }
-        }
+      var hit = hitTestRiskRewardBox(x, y, { allowCloseBtn: true });
+      if (hit && hit.hit !== "close") {
+        e.preventDefault();
+        isDraggingHandle = null;
+        openRrEditModal(hit.drawing);
       }
     });
 
@@ -10492,59 +10540,12 @@ function initEventListeners() {
   var chartContainerEl = document.getElementById("chartContainer");
   if (chartContainerEl && drawingCanvas) {
     chartContainerEl.addEventListener("mousemove", function(e) {
-      if (currentDrawTool !== "cursor") {
-        if (!drawingCanvas.classList.contains("interactive")) {
-          drawingCanvas.classList.add("interactive");
-        }
-        drawingCanvas.classList.remove("cursor-pointer", "cursor-move", "cursor-ns-resize");
-        return;
-      }
-      if (drawings.length === 0 && !isDraggingHandle) {
-        if (drawingCanvas.classList.contains("interactive")) {
-          drawingCanvas.classList.remove("interactive", "cursor-move", "cursor-ns-resize", "cursor-pointer");
-        }
-        return;
-      }
       var rect = drawingCanvas.getBoundingClientRect();
       var mx = e.clientX - rect.left;
       var my = e.clientY - rect.top;
-      var hoverState = "none";
-
-      if (isDraggingHandle) {
-        hoverState = isDraggingHandle.handle === "body" ? "body" : "handle";
-      } else {
-        for (var k = 0; k < drawings.length; k++) {
-          var d = drawings[k];
-          if (d.type === "risk-reward") {
-            if (d.closeBtnX && d.closeBtnY && Math.hypot(mx - d.closeBtnX, my - d.closeBtnY) <= 14) {
-              hoverState = "close";
-              break;
-            }
-            if (d.boxLeft && d.boxRight && mx >= d.boxLeft && mx <= d.boxRight) {
-              if (d.targetHandleY && Math.abs(my - d.targetHandleY) <= 10) { hoverState = "handle"; break; }
-              if (d.stopHandleY && Math.abs(my - d.stopHandleY) <= 10) { hoverState = "handle"; break; }
-              if (candlestickSeries) {
-                var yEnt = candlestickSeries.priceToCoordinate(d.entryPrice);
-                if (yEnt !== null && Math.abs(my - yEnt) <= 10) { hoverState = "handle"; break; }
-              }
-              var bMinY = Math.min(d.targetTop || 0, d.stopTop || 0);
-              var bMaxY = Math.max((d.targetTop || 0) + (d.targetHeight || 0), (d.stopTop || 0) + (d.stopHeight || 0));
-              if (my >= bMinY && my <= bMaxY) {
-                hoverState = "body";
-                break;
-              }
-            }
-          }
-        }
+      if (typeof updateDrawingHoverState === "function") {
+        updateDrawingHoverState(mx, my);
       }
-
-      var isInteractive = hoverState !== "none";
-      if (drawingCanvas.classList.contains("interactive") !== isInteractive) {
-        drawingCanvas.classList.toggle("interactive", isInteractive);
-      }
-      drawingCanvas.classList.toggle("cursor-pointer", hoverState === "close");
-      drawingCanvas.classList.toggle("cursor-ns-resize", hoverState === "handle");
-      drawingCanvas.classList.toggle("cursor-move", hoverState === "body");
     });
   }
 

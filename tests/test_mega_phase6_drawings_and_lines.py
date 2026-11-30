@@ -922,6 +922,139 @@ class TestMegaPhase6DrawingsAndLines(unittest.TestCase):
         self.assertIsNone(res["afterTwoClick"]["inProgress"])
         self.assertEqual(res["countAfterCursor"], res["countBeforeCursor"])
 
+    def test_rr_mode_reverts_to_cursor_after_place_and_edits_existing_box(self):
+        """Placing R:R reverts tool to cursor; clicking/dragging existing R:R box in risk-reward mode edits it instead of adding a duplicate."""
+        js_code = """
+        var origQsa = document.querySelectorAll;
+        var cursorBtn = document.createElement('button');
+        cursorBtn.setAttribute('data-tool', 'cursor');
+        cursorBtn.classList.add('draw-tool-btn', 'active');
+        var rrBtn = document.createElement('button');
+        rrBtn.setAttribute('data-tool', 'risk-reward');
+        rrBtn.classList.add('draw-tool-btn');
+        document.querySelectorAll = function(sel) {
+            if (sel && sel.indexOf('.draw-tool-btn') !== -1) return [cursorBtn, rrBtn];
+            return origQsa ? origQsa(sel) : [];
+        };
+
+        initEventListeners();
+
+        chart = {
+            timeScale: function() {
+                return {
+                    coordinateToTime: function(x) { return 1700000000 + Math.round(x) * 60; },
+                    timeToCoordinate: function(t) { return (t - 1700000000) / 60; },
+                    coordinateToLogical: function(x) { return Math.round(x / 10); }
+                };
+            }
+        };
+        candlestickSeries = {
+            coordinateToPrice: function(y) { return 200 - y * 0.25; },
+            priceToCoordinate: function(p) { return (200 - p) / 0.25; }
+        };
+        var fakeRenderCalls = 0;
+        renderDrawingCanvas = function() {
+            fakeRenderCalls++;
+            drawings.forEach(function(d) {
+                if (d.type === 'risk-reward') {
+                    var xLeft = (d.time - 1700000000) / 60;
+                    var yE = (200 - d.entryPrice) / 0.25;
+                    var yT = (200 - d.targetPrice) / 0.25;
+                    var yS = (200 - d.stopPrice) / 0.25;
+                    d.boxLeft = Math.max(10, xLeft);
+                    d.boxRight = d.boxLeft + 200;
+                    d.targetTop = Math.min(yT, yE);
+                    d.targetHeight = Math.abs(yT - yE);
+                    d.stopTop = Math.min(yS, yE);
+                    d.stopHeight = Math.abs(yS - yE);
+                    d.targetHandleY = yT;
+                    d.stopHandleY = yS;
+                    d.closeBtnX = d.boxRight - 14;
+                    d.closeBtnY = d.targetTop + 14;
+                }
+            });
+        };
+        activeSymbol = 'NASDAQ:AXON';
+        drawings = [];
+        var canvasEl = document.getElementById('drawingCanvas');
+
+        // 1) Select R:R tool and click empty chart -> places 1 box and reverts tool back to cursor
+        rrBtn.onclick();
+        canvasEl.dispatchEvent('mousedown', { clientX: 200, clientY: 200, button: 0, ctrlKey: false, metaKey: false });
+        _dispatchWindowEvent('mouseup', { clientX: 200, clientY: 200, button: 0 });
+        var afterPlace = {
+            count: drawings.length,
+            tool: currentDrawTool,
+            cursorBtnActive: cursorBtn.classList.contains('active'),
+            rrBtnActive: rrBtn.classList.contains('active'),
+            hasDrawingActive: canvasEl.classList.contains('drawing-active')
+        };
+
+        // 2) Re-select R:R tool and drag target handle of existing R:R box -> edits targetPrice, does NOT add 2nd box
+        var box = drawings[0];
+        var origTarget = box.targetPrice;
+        rrBtn.onclick();
+        canvasEl.dispatchEvent('mousedown', { clientX: box.boxLeft + 80, clientY: box.targetHandleY, button: 0, ctrlKey: false, metaKey: false });
+        var dragTargetHandle = isDraggingHandle ? isDraggingHandle.handle : null;
+        canvasEl.dispatchEvent('mousemove', { clientX: box.boxLeft + 80, clientY: box.targetHandleY - 40 });
+        _dispatchWindowEvent('mouseup', { clientX: box.boxLeft + 80, clientY: box.targetHandleY - 40, button: 0 });
+        var afterTargetDrag = {
+            count: drawings.length,
+            targetChanged: box.targetPrice > origTarget,
+            dragCleared: isDraggingHandle === null
+        };
+
+        // 3) Still in R:R mode: drag body -> edits entryPrice, does NOT add 2nd box
+        var origEntry = box.entryPrice;
+        canvasEl.dispatchEvent('mousedown', { clientX: box.boxLeft + 50, clientY: box.targetTop + 20, button: 0, ctrlKey: false, metaKey: false });
+        var dragBodyHandle = isDraggingHandle ? isDraggingHandle.handle : null;
+        canvasEl.dispatchEvent('mousemove', { clientX: box.boxLeft + 50, clientY: box.targetTop + 40 });
+        _dispatchWindowEvent('mouseup', { clientX: box.boxLeft + 50, clientY: box.targetTop + 40, button: 0 });
+        var afterBodyDrag = {
+            count: drawings.length,
+            entryChanged: box.entryPrice < origEntry
+        };
+
+        // 4) Still in R:R mode: click on X does NOT delete box and does NOT create duplicate
+        canvasEl.dispatchEvent('mousedown', { clientX: box.closeBtnX, clientY: box.closeBtnY, button: 0, ctrlKey: false, metaKey: false });
+        _dispatchWindowEvent('mouseup', { clientX: box.closeBtnX, clientY: box.closeBtnY, button: 0 });
+        var countAfterCloseInRrMode = drawings.length;
+
+        // 5) Still in R:R mode: click OUTSIDE existing box -> adds 2nd R:R box and reverts to cursor
+        canvasEl.dispatchEvent('mousedown', { clientX: 600, clientY: 240, button: 0, ctrlKey: false, metaKey: false });
+        _dispatchWindowEvent('mouseup', { clientX: 600, clientY: 240, button: 0 });
+        var afterSecondPlace = {
+            count: drawings.length,
+            tool: currentDrawTool
+        };
+
+        return {
+            afterPlace: afterPlace,
+            dragTargetHandle: dragTargetHandle,
+            afterTargetDrag: afterTargetDrag,
+            dragBodyHandle: dragBodyHandle,
+            afterBodyDrag: afterBodyDrag,
+            countAfterCloseInRrMode: countAfterCloseInRrMode,
+            afterSecondPlace: afterSecondPlace
+        };
+        """
+        res = self._execute_node_eval(js_code)
+        self.assertEqual(res["afterPlace"]["count"], 1)
+        self.assertEqual(res["afterPlace"]["tool"], "cursor")
+        self.assertTrue(res["afterPlace"]["cursorBtnActive"])
+        self.assertFalse(res["afterPlace"]["rrBtnActive"])
+        self.assertFalse(res["afterPlace"]["hasDrawingActive"])
+        self.assertEqual(res["dragTargetHandle"], "target")
+        self.assertEqual(res["afterTargetDrag"]["count"], 1)
+        self.assertTrue(res["afterTargetDrag"]["targetChanged"])
+        self.assertTrue(res["afterTargetDrag"]["dragCleared"])
+        self.assertEqual(res["dragBodyHandle"], "body")
+        self.assertEqual(res["afterBodyDrag"]["count"], 1)
+        self.assertTrue(res["afterBodyDrag"]["entryChanged"])
+        self.assertEqual(res["countAfterCloseInRrMode"], 1)
+        self.assertEqual(res["afterSecondPlace"]["count"], 2)
+        self.assertEqual(res["afterSecondPlace"]["tool"], "cursor")
+
 
 if __name__ == "__main__":
     unittest.main()

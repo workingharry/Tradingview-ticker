@@ -103,31 +103,35 @@ class ChromeBrowserDriver:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        ws_url = None
-        deadline = time.time() + 15
-        while time.time() < deadline:
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/list", timeout=1) as resp:
-                    tabs = json.loads(resp.read().decode())
-                    for t in tabs:
-                        if t.get("type") == "page":
-                            ws_url = t["webSocketDebuggerUrl"]
+        try:
+            ws_url = None
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/json/list", timeout=1) as resp:
+                        tabs = json.loads(resp.read().decode())
+                        for t in tabs:
+                            if t.get("type") == "page":
+                                ws_url = t["webSocketDebuggerUrl"]
+                                break
+                        if ws_url:
                             break
-                    if ws_url:
-                        break
-            except Exception:
-                time.sleep(0.2)
-        if not ws_url:
-            raise RuntimeError("Chrome CDP websocket did not appear")
+                except Exception:
+                    time.sleep(0.2)
+            if not ws_url:
+                raise RuntimeError("Chrome CDP websocket did not appear")
 
-        async def _connect():
-            self.ws = await websockets.connect(ws_url, max_size=10_000_000)
-            await self._cdp("Runtime.enable")
-            await self._cdp("Page.enable")
-            await self._cdp("Page.navigate", {"url": self.url})
+            async def _connect():
+                self.ws = await websockets.connect(ws_url, max_size=10_000_000)
+                await self._cdp("Runtime.enable")
+                await self._cdp("Page.enable")
+                await self._cdp("Page.navigate", {"url": self.url})
 
-        self.loop.run_until_complete(_connect())
-        return self
+            self.loop.run_until_complete(_connect())
+            return self
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
 
     async def _cdp(self, method: str, params=None):
         self.mid += 1
@@ -261,28 +265,32 @@ class SafariWebKitDriver:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        deadline = time.time() + 10
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                out = self.proc.stdout.read().decode("utf-8", "replace") if self.proc.stdout else ""
-                raise RuntimeError(f"safaridriver exited early ({self.proc.returncode}): {out}")
-            try:
-                with socket.create_connection(("127.0.0.1", self.port), timeout=0.3):
-                    break
-            except OSError:
-                time.sleep(0.15)
-        res = self._wd("POST", "/session", {"capabilities": {"alwaysMatch": {"browserName": "safari"}}}, timeout=20)
-        self.session_id = res["value"]["sessionId"]
-        self._wd("POST", f"/session/{self.session_id}/window/rect", {"x": 0, "y": 0, "width": 1440, "height": 900})
-        self._wd("POST", f"/session/{self.session_id}/url", {"url": self.url})
-        # Compensate for Safari titlebar/toolbar height so inner viewport matches 1440x900 if possible
-        dims = self.eval("({ iw: window.innerWidth, ih: window.innerHeight, ow: window.outerWidth, oh: window.outerHeight })")
-        if isinstance(dims, dict) and dims.get("ih"):
-            extra_h = max(0, 900 - dims["ih"])
-            extra_w = max(0, 1440 - dims["iw"])
-            if extra_h or extra_w:
-                self._wd("POST", f"/session/{self.session_id}/window/rect", {"x": 0, "y": 0, "width": 1440 + extra_w, "height": 900 + extra_h})
-        return self
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if self.proc.poll() is not None:
+                    out = self.proc.stdout.read().decode("utf-8", "replace") if self.proc.stdout else ""
+                    raise RuntimeError(f"safaridriver exited early ({self.proc.returncode}): {out}")
+                try:
+                    with socket.create_connection(("127.0.0.1", self.port), timeout=0.3):
+                        break
+                except OSError:
+                    time.sleep(0.15)
+            res = self._wd("POST", "/session", {"capabilities": {"alwaysMatch": {"browserName": "safari"}}}, timeout=20)
+            self.session_id = res["value"]["sessionId"]
+            self._wd("POST", f"/session/{self.session_id}/window/rect", {"x": 0, "y": 0, "width": 1440, "height": 900})
+            self._wd("POST", f"/session/{self.session_id}/url", {"url": self.url})
+            # Compensate for Safari titlebar/toolbar height so inner viewport matches 1440x900 if possible
+            dims = self.eval("({ iw: window.innerWidth, ih: window.innerHeight, ow: window.outerWidth, oh: window.outerHeight })")
+            if isinstance(dims, dict) and dims.get("ih"):
+                extra_h = max(0, 900 - dims["ih"])
+                extra_w = max(0, 1440 - dims["iw"])
+                if extra_h or extra_w:
+                    self._wd("POST", f"/session/{self.session_id}/window/rect", {"x": 0, "y": 0, "width": 1440 + extra_w, "height": 900 + extra_h})
+            return self
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
 
     def eval(self, js_expr: str):
         stripped = js_expr.strip()
@@ -431,7 +439,7 @@ def _verify_regression_baseline(driver):
         candlestickSeries.setData(payload.bars);
         currentRawBars = payload.bars;
         latestBarData = payload.bars[payload.bars.length - 1];
-        chart.priceScale('right').applyOptions({{ autoScale: true }});
+        chart.priceScale('right').applyOptions({{ autoScale: true, minimumWidth: 72 }});
         chart.timeScale().applyOptions({{ rightOffset: RIGHT_WHITESPACE_BARS }});
         await new Promise(r => setTimeout(r, 150));
         chart.timeScale().setVisibleRange({{ from: payload.bars[60].time, to: payload.bars[119].time }});
@@ -475,6 +483,7 @@ def _verify_regression_baseline(driver):
             ctx.lineTo = origLineTo;
             ctx.strokeRect = origStrokeRect;
             ctx.arc = origArc;
+            chart.priceScale('right').applyOptions({{ minimumWidth: 0 }});
         }}
         return {{ canvasWidth: dc.width, canvasHeight: dc.height, hlineY: candlestickSeries.priceToCoordinate(payload.drawings[0].price), dataLen: candlestickSeries.data().length, results: results }};
     }})()""")
@@ -521,17 +530,79 @@ def _run_full_drawing_e2e(driver):
     driver.eval("drawings = []; saveDrawingsForActiveSymbol(); renderDrawingCanvas();")
     dc = driver.eval("(() => { const r = document.getElementById('drawingCanvas').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()")
 
-    # 1) K-bar R:R box + trendline (2-click & drag), hline, ruler (2-click & drag), close X protection & hover cursor cleanup
+    # 1) K-bar R:R box: placing one automatically reverts tool to cursor; re-selecting risk-reward edits existing box on handle/body instead of adding a new box
     rr_btn = _btn_center(driver, "risk-reward")
     driver.click(rr_btn["x"], rr_btn["y"])
     driver.click(dc["left"] + dc["width"] * 0.45, dc["top"] + dc["height"] * 0.48)
-    rr_kbar = driver.eval("drawings[0]")
+    after_rr_place = driver.eval("""(() => ({
+        count: drawings.length,
+        tool: currentDrawTool,
+        hasDrawingActive: document.getElementById('drawingCanvas').classList.contains('drawing-active'),
+        cursorActive: document.querySelector('.draw-tool-btn[data-tool="cursor"]').classList.contains('active'),
+        rrActive: document.querySelector('.draw-tool-btn[data-tool="risk-reward"]').classList.contains('active'),
+        rr: drawings[0]
+    }))()""")
+    rr_kbar = after_rr_place["rr"]
+    assert after_rr_place["count"] == 1
     assert rr_kbar["type"] == "risk-reward"
     assert rr_kbar["boxRight"] <= dc["width"]
+    assert after_rr_place["tool"] == "cursor", f"Expected tool to revert to cursor after placing R:R box, got {after_rr_place}"
+    assert after_rr_place["hasDrawingActive"] is False
+    assert after_rr_place["cursorActive"] is True
+    assert after_rr_place["rrActive"] is False
+
+    # Re-select risk-reward tool: hovering/dragging handle or body of existing R:R edits it rather than adding a 2nd R:R box
+    driver.click(rr_btn["x"], rr_btn["y"])
+    driver.move(dc["left"] + rr_kbar["boxLeft"] + 80, dc["top"] + rr_kbar["targetHandleY"])
+    rr_hover_handle = driver.eval("document.getElementById('drawingCanvas').className")
+    assert "cursor-ns-resize" in rr_hover_handle
+
+    target_before_rr_edit = rr_kbar["targetPrice"]
+    driver.drag(
+        dc["left"] + rr_kbar["boxLeft"] + 80,
+        dc["top"] + rr_kbar["targetHandleY"],
+        dc["left"] + rr_kbar["boxLeft"] + 80,
+        dc["top"] + rr_kbar["targetHandleY"] - 24,
+    )
+    after_rr_target_edit = driver.eval("({ count: drawings.length, targetPrice: drawings[0].targetPrice, tool: currentDrawTool })")
+    assert after_rr_target_edit["count"] == 1
+    assert after_rr_target_edit["targetPrice"] > target_before_rr_edit
+    assert after_rr_target_edit["tool"] == "risk-reward"
+
+    # Dragging existing R:R body in risk-reward mode moves entryPrice cleanly without spawning a duplicate
+    rr_kbar = driver.eval("drawings[0]")
+    driver.move(dc["left"] + rr_kbar["boxLeft"] + 60, dc["top"] + rr_kbar["targetTop"] + 30)
+    rr_hover_body = driver.eval("document.getElementById('drawingCanvas').className")
+    assert "cursor-move" in rr_hover_body
+
+    entry_before_rr_edit = rr_kbar["entryPrice"]
+    driver.drag(
+        dc["left"] + rr_kbar["boxLeft"] + 60,
+        dc["top"] + rr_kbar["targetTop"] + 30,
+        dc["left"] + rr_kbar["boxLeft"] + 60,
+        dc["top"] + rr_kbar["targetTop"] + 50,
+    )
+    after_rr_body_edit = driver.eval("({ count: drawings.length, entryPrice: drawings[0].entryPrice })")
+    assert after_rr_body_edit["count"] == 1
+    assert after_rr_body_edit["entryPrice"] < entry_before_rr_edit
+
+    # Clicking X in risk-reward mode must NOT delete the box or create a duplicate
+    rr_kbar = driver.eval("drawings[0]")
+    driver.click(dc["left"] + rr_kbar["closeBtnX"], dc["top"] + rr_kbar["closeBtnY"])
+    assert driver.eval("drawings.length") == 1
+
+    # Clicking empty area outside existing R:R box in risk-reward mode places a 2nd R:R box and reverts to cursor
+    empty_x = dc["left"] + (rr_kbar["boxLeft"] - 60 if rr_kbar["boxLeft"] > 80 else dc["width"] * 0.15)
+    driver.click(empty_x, dc["top"] + dc["height"] * 0.65)
+    after_second_rr = driver.eval("({ count: drawings.length, tool: currentDrawTool, rr2: drawings[1] })")
+    assert after_second_rr["count"] == 2
+    assert after_second_rr["tool"] == "cursor"
+    driver.click(dc["left"] + after_second_rr["rr2"]["closeBtnX"], dc["top"] + after_second_rr["rr2"]["closeBtnY"])
+    assert driver.eval("drawings.length") == 1
+    rr_kbar = driver.eval("drawings[0]")
 
     # Hover over close button in cursor mode to set .cursor-pointer
     cur_btn = _btn_center(driver, "cursor")
-    driver.click(cur_btn["x"], cur_btn["y"])
     driver.move(dc["left"] + rr_kbar["closeBtnX"], dc["top"] + rr_kbar["closeBtnY"])
     hover_cls = driver.eval("document.getElementById('drawingCanvas').className")
     assert "cursor-pointer" in hover_cls
