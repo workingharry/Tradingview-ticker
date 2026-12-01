@@ -409,5 +409,206 @@ class TestProviderCacheStorage(unittest.TestCase):
             storage.invalidate_provider_cache(provider="finnhub")
 
 
+class TestIntegrationsRestEndpointsAndRedaction(unittest.TestCase):
+    """Stage D1 tests for /api/integrations*, /api/analysis/{sym}/intel, /api/macro/regime, and log redaction."""
+
+    def setUp(self) -> None:
+        from unittest.mock import AsyncMock, patch
+        from engine.storage import close_storage
+
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.secrets_file = Path(self.tmp_dir.name) / "secrets.json"
+        self.db_file = Path(self.tmp_dir.name) / "terminal.sqlite"
+        self.orig_env = os.environ.copy()
+        os.environ["TERMINAL_SECRETS_PATH"] = str(self.secrets_file)
+        os.environ["TERMINAL_DB_PATH"] = str(self.db_file)
+        close_storage()
+        reset_secrets_store()
+
+        self._tv_start = patch("engine.client.TradingViewAsyncClient.start", new_callable=AsyncMock)
+        self._tv_stop = patch("engine.client.TradingViewAsyncClient.stop", new_callable=AsyncMock)
+        self._tv_start.start()
+        self._tv_stop.start()
+
+    def tearDown(self) -> None:
+        from engine.storage import close_storage
+
+        self._tv_start.stop()
+        self._tv_stop.stop()
+        close_storage()
+        reset_secrets_store()
+        os.environ.clear()
+        os.environ.update(self.orig_env)
+        self.tmp_dir.cleanup()
+
+    def test_integrations_crud_masking_and_unified_error_envelopes(self) -> None:
+        from fastapi.testclient import TestClient
+        import server
+
+        secret_openrouter = "sk-or-v1-d1-endpoint-secret-9876"
+        with TestClient(server.app) as client:
+            # 1. GET /api/integrations returns all providers without exposing plaintext
+            list_res = client.get("/api/integrations")
+            self.assertEqual(list_res.status_code, 200)
+            list_data = list_res.json()
+            self.assertEqual(list_data["status"], "ok")
+            self.assertIn("aiRouting", list_data)
+            self.assertEqual(len(list_data["providers"]), len(SUPPORTED_PROVIDERS))
+
+            # 2. PUT unsupported provider -> 404 unified error envelope
+            bad_prov = client.put("/api/integrations/unknown_vendor", json={"apiKey": "abc123"})
+            self.assertEqual(bad_prov.status_code, 404)
+            self.assertEqual(bad_prov.json()["error"]["code"], "UNSUPPORTED_PROVIDER")
+
+            # 3. PUT control-char key -> 422 without echoing key
+            bad_val = client.put("/api/integrations/openrouter", json={"apiKey": "sk-or-v1-bad\r\nleak"})
+            self.assertEqual(bad_val.status_code, 422)
+            self.assertEqual(bad_val.json()["error"]["code"], "VALIDATION_ERROR")
+            self.assertNotIn("sk-or-v1-bad", bad_val.text)
+
+            # 4. PUT valid BYOK keys (openrouter + alpaca + polygon)
+            put_res = client.put("/api/integrations/openrouter", json={"apiKey": secret_openrouter})
+            self.assertEqual(put_res.status_code, 200)
+            prov_obj = put_res.json()["provider"]
+            self.assertTrue(prov_obj["configured"])
+            self.assertEqual(prov_obj["keyLast4"], "9876")
+            self.assertEqual(prov_obj["source"], "file")
+            self.assertNotIn(secret_openrouter, put_res.text)
+
+            put_alp = client.put(
+                "/api/integrations/alpaca",
+                json={"apiKey": "PKD1TEST1234", "apiSecret": "SECD1TEST5678"},
+            )
+            self.assertEqual(put_alp.status_code, 200)
+            self.assertTrue(put_alp.json()["provider"]["hasSecret"])
+
+            # Verify live PolygonDataProvider / AlpacaDataProvider reflect installed SecretsStore without restart
+            from engine.providers import AlpacaDataProvider, PolygonDataProvider
+            client.put("/api/integrations/polygon", json={"apiKey": "POLYD1KEY4444"})
+            poly = PolygonDataProvider()
+            alp = AlpacaDataProvider()
+            self.assertEqual(poly.api_key, "POLYD1KEY4444")
+            self.assertEqual(alp.key_id, "PKD1TEST1234")
+            self.assertEqual(alp.secret_key, "SECD1TEST5678")
+
+            # 5. PUT /api/integrations/ai-routing rejects paid slug under zeroCostOnly=True
+            bad_route = client.put(
+                "/api/integrations/ai-routing",
+                json={"priority": "openrouter_first", "openrouterModel": "openai/gpt-4o", "zeroCostOnly": True},
+            )
+            self.assertEqual(bad_route.status_code, 422)
+            self.assertEqual(bad_route.json()["error"]["code"], "INVALID_MODEL_POLICY")
+
+            ok_route = client.put(
+                "/api/integrations/ai-routing",
+                json={"priority": "gemini_first", "openrouterModel": "nvidia/nemotron-3-ultra-550b-a55b:free", "zeroCostOnly": True},
+            )
+            self.assertEqual(ok_route.status_code, 200)
+            self.assertEqual(ok_route.json()["aiRouting"]["priority"], "gemini_first")
+
+            # 6. DELETE /api/integrations/openrouter removes stored secret cleanly
+            del_res = client.delete("/api/integrations/openrouter")
+            self.assertEqual(del_res.status_code, 200)
+            self.assertTrue(del_res.json()["removed"])
+
+    def test_integrations_test_probe_and_intel_endpoints(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from fastapi.testclient import TestClient
+        import server
+        from engine.ai_router import AiGenerationResult
+
+        os.environ.pop("OPENROUTER_API_KEY", None)
+        with TestClient(server.app) as client:
+            # Missing key -> 422 MISSING_API_KEY
+            miss_res = client.post("/api/integrations/finnhub/test", json={})
+            self.assertEqual(miss_res.status_code, 422)
+            self.assertEqual(miss_res.json()["error"]["code"], "MISSING_API_KEY")
+
+            # Unsaved OpenRouter candidate probe with zero-cost violation check / success
+            fake_or_res = AiGenerationResult(
+                text="OK",
+                model_used="nvidia/nemotron-3-ultra-550b-a55b:free",
+                routed_via="openrouter",
+                provider="openrouter/free",
+                requested_model="openrouter/free",
+                cost_usd=0.0,
+            )
+            with patch("api.integrations.call_openrouter_free", new_callable=AsyncMock, return_value=fake_or_res):
+                probe_res = client.post(
+                    "/api/integrations/openrouter/test",
+                    json={"apiKey": "sk-or-v1-unsaved-probe-7777"},
+                )
+            self.assertEqual(probe_res.status_code, 200)
+            probe_data = probe_res.json()
+            self.assertTrue(probe_data["ok"])
+            self.assertEqual(probe_data["routedModel"], "nvidia/nemotron-3-ultra-550b-a55b:free")
+            # Unsaved key must not persist to store
+            self.assertNotEqual(get_secrets_store().get_secret("openrouter"), "sk-or-v1-unsaved-probe-7777")
+
+            # Invalid symbol on /api/analysis/{symbol}/intel -> 400 INVALID_SYMBOL
+            bad_sym = client.get("/api/analysis/BAD!!SYMBOL/intel")
+            self.assertEqual(bad_sym.status_code, 400)
+            self.assertEqual(bad_sym.json()["error"]["code"], "INVALID_SYMBOL")
+
+            # Valid intel & macro endpoints delegate cleanly
+            with patch(
+                "api.integrations.assemble_symbol_free_intel",
+                new_callable=AsyncMock,
+                return_value={
+                    "symbol": "NASDAQ:NVDA",
+                    "updated_at": 1700000000,
+                    "latency_ms": 15,
+                    "degraded": False,
+                    "errors": {},
+                    "sources": {"sec_edgar": {"status": "ok"}},
+                    "macro": {"status": "ok", "dgs10": 4.2},
+                    "shortVolume": {"status": "ok", "short_ratio": 0.41},
+                    "secFundamentals": {"status": "ok"},
+                    "optionsFlow": {"status": "ok"},
+                    "providerInsights": {"finnhub": {"status": "not_configured"}},
+                },
+            ):
+                intel_res = client.get("/api/analysis/NVDA/intel")
+            self.assertEqual(intel_res.status_code, 200)
+            self.assertEqual(intel_res.json()["symbol"], "NASDAQ:NVDA")
+            self.assertEqual(intel_res.json()["shortVolume"]["short_ratio"], 0.41)
+
+            with patch(
+                "api.integrations.fetch_fred_macro_regime",
+                new_callable=AsyncMock,
+                return_value={"provider": "fred", "status": "ok", "dgs10": 4.25, "t10y2y": 0.15, "hy_oas": 3.1, "degraded": False, "errors": {}},
+            ):
+                macro_res = client.get("/api/macro/regime")
+            self.assertEqual(macro_res.status_code, 200)
+            self.assertAlmostEqual(macro_res.json()["dgs10"], 4.25)
+
+    def test_log_redaction_strips_api_keys_and_bearer_tokens(self) -> None:
+        from api.bootstrap import RedactTokenFilter
+
+        store = SecretsStore(self.secrets_file, use_keychain=False)
+        store.set_provider_credentials("finnhub", api_key="custom-finnhub-secret-998877")
+
+        rec = logging.LogRecord(
+            name="httpx",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg=(
+                "GET https://financialmodelingprep.com/stable/quote?apikey=fmpSecret123&token=sess999 "
+                "headers Authorization=Bearer superJwtToken sk-or-v1-abcdefghij AIzaSyFakeKey1234567890 "
+                "custom=custom-finnhub-secret-998877"
+            ),
+            args=(),
+            exc_info=None,
+        )
+        RedactTokenFilter().filter(rec)
+        self.assertNotIn("fmpSecret123", rec.msg)
+        self.assertNotIn("sess999", rec.msg)
+        self.assertNotIn("superJwtToken", rec.msg)
+        self.assertNotIn("sk-or-v1-abcdefghij", rec.msg)
+        self.assertNotIn("AIzaSyFakeKey1234567890", rec.msg)
+        self.assertNotIn("custom-finnhub-secret-998877", rec.msg)
+
+
 if __name__ == "__main__":
     unittest.main()

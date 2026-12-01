@@ -1,7 +1,9 @@
 """CANSLIM / Stage 2 stock screener, AI screener summary, and theme heatmap endpoints."""
 
 import asyncio
+import json
 import math
+import re
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -15,8 +17,14 @@ import api.deps as deps
 import api.history as history_mod
 from api.bootstrap import logger
 from api.config import WATCHLIST, _parse_criteria_number
+from engine.free_data_providers import (
+    fetch_finra_short_volume,
+    fetch_fred_macro_regime,
+    fetch_sec_edgar_intel,
+)
 from engine.market_scanner import evaluate_multi_frameworks, scan_all_us_stocks
 from engine.market_time import current_session_date, last_completed_session_date
+from engine.rate_limiter import get_rate_limiter
 from engine.screener import (
     ScreeningCriteria,
     US_MOMENTUM_UNIVERSE,
@@ -25,6 +33,7 @@ from engine.screener import (
     fetch_heatmap_universe,
     scan_universe,
 )
+from engine.secrets_store import get_secrets_store
 
 router = APIRouter()
 
@@ -249,11 +258,18 @@ async def scan_screener_endpoint(payload: Optional[Dict[str, Any]] = Body(defaul
 
     c_min_price = _parse_criteria_number(raw_criteria, "min_price", 10.0, float, min_value=0.0, max_value=None, errors=errors)
     c_min_avg_vol = _parse_criteria_number(raw_criteria, "min_avg_vol", 300000, int, min_value=0, max_value=None, errors=errors)
+    c_enrich_top_n = _parse_criteria_number(clean_payload, "enrich_top_n", 0, int, min_value=0, max_value=10, errors=errors)
 
     if errors:
         return JSONResponse(
             status_code=422,
-            content={"error": "Invalid screener criteria", "fields": sorted(list(set(errors)))}
+            content={
+                "error": {
+                    "code": "INVALID_SCREENER_CRITERIA",
+                    "message": "Invalid screener criteria",
+                    "details": {"fields": sorted(list(set(errors)))},
+                }
+            },
         )
 
     min_rev_growth: Optional[float] = None
@@ -351,6 +367,10 @@ async def scan_screener_endpoint(payload: Optional[Dict[str, Any]] = Body(defaul
             reverse=True,
         )
 
+        macro_regime = None
+        if c_enrich_top_n > 0 and matched_items:
+            macro_regime = await _enrich_top_screener_leaders(matched_items, c_enrich_top_n, storage)
+
         resp_payload = {
             "status": "ok",
             "universe": universe_type,
@@ -366,6 +386,8 @@ async def scan_screener_endpoint(payload: Optional[Dict[str, Any]] = Body(defaul
             "criteria": crit_dict,
             "items": matched_items,
         }
+        if macro_regime is not None:
+            resp_payload["macro_regime"] = macro_regime
         if scan_warning:
             resp_payload["warning"] = "全美股遠端掃描連線逾時或異常，請稍後重試（可先切換核心動能庫或自選清單）"
         return resp_payload
@@ -442,7 +464,11 @@ async def scan_screener_endpoint(payload: Optional[Dict[str, Any]] = Body(defaul
         reverse=True,
     )
 
-    return {
+    macro_regime = None
+    if c_enrich_top_n > 0 and matched_items:
+        macro_regime = await _enrich_top_screener_leaders(matched_items, c_enrich_top_n, storage)
+
+    resp_out: Dict[str, Any] = {
         "status": "ok",
         "universe": universe_type,
         "elapsed_ms": elapsed_ms,
@@ -457,6 +483,51 @@ async def scan_screener_endpoint(payload: Optional[Dict[str, Any]] = Body(defaul
         "criteria": asdict(criteria),
         "items": matched_items
     }
+    if macro_regime is not None:
+        resp_out["macro_regime"] = macro_regime
+    return resp_out
+
+
+async def _enrich_top_screener_leaders(
+    matched_items: List[Dict[str, Any]],
+    top_n: int,
+    storage: Any,
+) -> Optional[Dict[str, Any]]:
+    """Concurrently enriches top-N matched leaders with Zero-Auth SEC/FINRA/FRED intel.
+
+    Strictly avoids batch-calling quota-tight providers like Alpha Vantage.
+    """
+    limiter = get_rate_limiter()
+    store = get_secrets_store()
+    http_cli = deps.get_shared_client()
+    targets = matched_items[: max(0, min(int(top_n), 10))]
+
+    async def _enrich_one(item: Dict[str, Any]) -> None:
+        sym = str(item.get("id") or item.get("symbol") or "").strip()
+        if not sym:
+            return
+        finra_res, sec_res = await asyncio.gather(
+            fetch_finra_short_volume(sym, storage, http_client=http_cli, rate_limiter=limiter),
+            fetch_sec_edgar_intel(sym, storage, http_client=http_cli, rate_limiter=limiter, secrets_store=store),
+            return_exceptions=True,
+        )
+        if isinstance(finra_res, dict) and finra_res.get("status") == "ok":
+            item["short_pct"] = finra_res.get("short_pct")
+            item["short_ratio"] = finra_res.get("short_ratio")
+        if isinstance(sec_res, dict) and sec_res.get("status") == "ok":
+            filings = sec_res.get("filings") or {}
+            fundamentals = sec_res.get("fundamentals") or {}
+            item["sec_form4_count_30d"] = filings.get("form4_count_30d")
+            item["sec_revenue_yoy_pct"] = fundamentals.get("revenue_yoy_pct")
+            if (not item.get("revenue_yoy") or item.get("revenue_yoy") == "N/A") and fundamentals.get("revenue_yoy_pct") is not None:
+                val = fundamentals["revenue_yoy_pct"]
+                item["revenue_yoy"] = f"{'+' if val >= 0 else ''}{val:.1f}%"
+
+    tasks = [_enrich_one(it) for it in targets]
+    macro_task = fetch_fred_macro_regime(storage, http_client=http_cli, rate_limiter=limiter)
+    outcomes = await asyncio.gather(macro_task, *tasks, return_exceptions=True)
+    macro_out = outcomes[0] if outcomes and isinstance(outcomes[0], dict) else None
+    return macro_out
 
 
 @router.post("/api/screener/ai-summary")
@@ -474,7 +545,11 @@ async def screener_ai_summary_endpoint(payload: Optional[Dict[str, Any]] = Body(
     if not items:
         return {
             "status": "ok",
-            "summary": "當前篩選條件下無符合之標的。建議放寬「距 52 週新高距離（如調至 25%）」或關閉「僅限波動收縮 (Squeeze)」以擴大候選池。"
+            "summary": "當前篩選條件下無符合之標的。建議放寬「距 52 週新高距離（如調至 25%）」或關閉「僅限波動收縮 (Squeeze)」以擴大候選池。",
+            "model_used": None,
+            "routed_model": None,
+            "provider": "rule_based",
+            "source": "rule_based",
         }
 
     top_items = items[:5]
@@ -503,15 +578,30 @@ async def screener_ai_summary_endpoint(payload: Optional[Dict[str, Any]] = Body(
 2. 【核心動能個股焦點】：剖析入榜龍頭的突破特徵與 VCP 收縮沉澱狀態。
 3. 【關鍵停損與執行紀律】：點出防守生命線與試單風控原則（單筆預設風險額度 ${int(risk_budget)}）。"""
 
+    storage = deps.get_storage()
     try:
-        gen_text = await asyncio.wait_for(
-            ai_mod.call_gemini_generate(prompt, temperature=0.3, max_tokens=700),
-            timeout=15.0
+        router_res = await asyncio.wait_for(
+            ai_mod._generate_via_router(
+                prompt,
+                temperature=0.3,
+                max_tokens=2500,
+                structured_json=False,
+                storage=storage,
+            ),
+            timeout=15.0,
         )
-        if gen_text:
-            return {"status": "ok", "summary": gen_text.strip()}
-    except Exception as gemini_err:
-        logger.debug("Screener AI summary notice: %s", gemini_err)
+        if router_res.text:
+            routed_model = router_res.model_used if router_res.routed_via == "openrouter" else None
+            return {
+                "status": "ok",
+                "summary": router_res.text.strip(),
+                "model_used": router_res.model_used,
+                "routed_model": routed_model,
+                "provider": router_res.provider,
+                "source": router_res.provider,
+            }
+    except Exception as ai_err:
+        logger.debug("Screener AI summary notice: %s", ai_err)
 
     # Deterministic fallback summary if offline or timeout
     return {
@@ -520,7 +610,252 @@ async def screener_ai_summary_endpoint(payload: Optional[Dict[str, Any]] = Body(
                    f"1. **大盤環境**：標普 SPY 目前處於 {bench_status.get('regime', 'NEUTRAL')} 架構，建議總曝險維持適度。\n"
                    f"2. **焦點標的**：本次篩選出 {len(items)} 檔動能股，首選為 {top_items[0].get('symbol')} "
                    f"(RS Rating: {top_items[0].get('rs_rating')}, 距高點 {top_items[0].get('pct_from_52w_high')}%)，具備高相對強度優勢。\n"
-                   f"3. **風控生命線**：各標的進場應以 2x ATR 或跌破 50 SMA / 21 EMA 為強制停損點，嚴守單筆 ${int(risk_budget)} 風險紀律。"
+                   f"3. **風控生命線**：各標的進場應以 2x ATR 或跌破 50 SMA / 21 EMA 為強制停損點，嚴守單筆 ${int(risk_budget)} 風險紀律。",
+        "model_used": None,
+        "routed_model": None,
+        "provider": "rule_based",
+        "source": "rule_based",
+    }
+
+
+_NL_ALLOWED_UNIVERSES = {"all_us", "us_momentum", "watchlist"}
+_NL_NUMERIC_BOUNDS: Dict[str, Tuple[type, float, float]] = {
+    "min_price": (float, 0.0, 100000.0),
+    "min_avg_vol": (int, 0, 500000000),
+    "min_rs_rating": (int, 0, 99),
+    "max_pct_from_52w_high": (float, 0.0, 100.0),
+    "min_volume_ratio": (float, 0.0, 100.0),
+    "min_eps_yoy": (float, -500.0, 5000.0),
+    "min_rev_yoy": (float, -500.0, 5000.0),
+    "min_roe": (float, -100.0, 1000.0),
+    "min_perf_26w": (float, -99.0, 2000.0),
+    "max_atr_percentile": (float, 0.0, 100.0),
+}
+_NL_BOOL_KEYS = (
+    "stage2_only",
+    "weekly_stage2_only",
+    "power_trend_only",
+    "atr_squeeze_only",
+    "expansion_breakout_only",
+    "mansfield_above_zero",
+    "allow_missing_fundamentals",
+    "hide_v6_hard",
+)
+
+
+def _sanitize_nl_criteria(raw: Any) -> Dict[str, Any]:
+    """Strictly validates and clamps untrusted AI-generated screener criteria fields."""
+    if not isinstance(raw, dict):
+        return {}
+    clean: Dict[str, Any] = {}
+    for key, (kind, min_v, max_v) in _NL_NUMERIC_BOUNDS.items():
+        if key not in raw or raw[key] is None:
+            continue
+        err_bag: List[str] = []
+        parsed = _parse_criteria_number(
+            raw,
+            key,
+            None,
+            kind,
+            min_value=min_v,
+            max_value=max_v,
+            errors=err_bag,
+        )
+        if parsed is not None and not err_bag:
+            clean[key] = parsed
+
+    for b_key in _NL_BOOL_KEYS:
+        if b_key in raw and isinstance(raw[b_key], bool):
+            clean[b_key] = raw[b_key]
+
+    return clean
+
+
+def parse_screener_nl_rule_based(query: str) -> Tuple[str, Dict[str, Any], str]:
+    """Deterministic bilingual fallback converting natural language queries to screener criteria."""
+    text = str(query or "").strip()
+    lower = text.lower()
+    criteria: Dict[str, Any] = {}
+    universe = "all_us"
+    reasons: List[str] = []
+
+    if any(k in lower for k in ("watchlist", "自選", "自选", "觀察清單")):
+        universe = "watchlist"
+        reasons.append("股票池設為自選清單")
+    elif any(k in lower for k in ("momentum", "核心動能", "核心动能")):
+        universe = "us_momentum"
+        reasons.append("股票池設為美股核心動能庫")
+
+    rs_match = re.search(r"rs(?:\s*rating)?\s*(?:>=|>|大於|高於|以上|at least)?\s*(\d{1,2})", lower)
+    if rs_match:
+        rs_val = max(1, min(99, int(rs_match.group(1))))
+        criteria["min_rs_rating"] = rs_val
+        reasons.append(f"RS Rating >= {rs_val}")
+
+    high_match = re.search(r"(?:距高點|離高點|高點內|52w|within)\D{0,8}(\d{1,2}(?:\.\d+)?)\s*%?", lower)
+    if high_match:
+        h_val = max(1.0, min(100.0, float(high_match.group(1))))
+        criteria["max_pct_from_52w_high"] = h_val
+        reasons.append(f"距52W高點 <= {h_val:g}%")
+
+    eps_match = re.search(r"eps(?:\s*yoy)?\s*(?:>=|>|大於|高於|以上)?\s*(\d{1,3}(?:\.\d+)?)\s*%?", lower)
+    if eps_match:
+        criteria["min_eps_yoy"] = float(eps_match.group(1))
+        reasons.append(f"EPS YoY >= {criteria['min_eps_yoy']:g}%")
+
+    rev_match = re.search(r"(?:rev|revenue|營收|营收)(?:\s*yoy)?\s*(?:>=|>|大於|高於|以上)?\s*(\d{1,3}(?:\.\d+)?)\s*%?", lower)
+    if rev_match:
+        criteria["min_rev_yoy"] = float(rev_match.group(1))
+        reasons.append(f"營收 YoY >= {criteria['min_rev_yoy']:g}%")
+
+    if any(k in lower for k in ("stage 2", "stage2", "第二階段", "第二阶段")):
+        criteria["stage2_only"] = True
+        reasons.append("Stage 2 多頭排列")
+    if any(k in lower for k in ("weekly", "週線", "周线")):
+        criteria["weekly_stage2_only"] = True
+        reasons.append("1W 週線共振")
+    if any(k in lower for k in ("power trend", "powertrend", "強勢排列", "强势排列")):
+        criteria["power_trend_only"] = True
+        reasons.append("Power Trend (10>21>50)")
+    if any(k in lower for k in ("vcp", "squeeze", "收縮", "收缩", "量縮")):
+        criteria["atr_squeeze_only"] = True
+        reasons.append("波動收縮 (Squeeze)")
+    if any(k in lower for k in ("breakout", "突破")):
+        criteria["expansion_breakout_only"] = True
+        reasons.append("擴張突破 (Breakout)")
+    if any(k in lower for k in ("v6", "排除財報", "排除财报", "避開財報", "避开财报", "no earnings")):
+        criteria["hide_v6_hard"] = True
+        reasons.append("排除 7 日內財報")
+    if any(k in lower for k in ("biotech", "生技", "初創", "允許無財報", "允许无财报")):
+        criteria["allow_missing_fundamentals"] = True
+        reasons.append("允許暫無財報")
+
+    if not criteria:
+        criteria = {"stage2_only": True, "min_rs_rating": 80, "max_pct_from_52w_high": 15.0}
+        explanation = "套用預設動能強勢條件 (Stage 2, RS >= 80, 距高點 <= 15%)。"
+    else:
+        explanation = "規則解析條件：" + "、".join(reasons) + "。"
+
+    return universe, criteria, explanation
+
+
+@router.post("/api/screener/nl-parse")
+async def parse_screener_nl_endpoint(payload: Optional[Dict[str, Any]] = Body(default=None)):
+    """Translates natural language screening requests into validated ScreeningCriteria JSON."""
+    if not isinstance(payload, dict):
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "VALIDATION_ERROR",
+                    "message": "Payload must be a JSON object.",
+                    "details": {"field": "body"},
+                }
+            },
+        )
+
+    raw_query = payload.get("query")
+    clean_query = str(raw_query or "").strip()
+    if not clean_query:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "VALIDATION_ERROR",
+                    "message": "Query string is required.",
+                    "details": {"field": "query"},
+                }
+            },
+        )
+    if len(clean_query) > 500:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "VALIDATION_ERROR",
+                    "message": "Query string exceeds 500 character limit.",
+                    "details": {"field": "query", "maxLength": 500},
+                }
+            },
+        )
+
+    nl_prompt = f"""你是 Momentum Swing Terminal 的量化選股條件翻譯器。
+請將下列使用者自然語言選股需求翻譯為純 JSON 物件，不要輸出 markdown code fences。
+
+可用欄位白名單（僅輸出使用者提及或強烈暗示的欄位）：
+- universe: "all_us" | "us_momentum" | "watchlist"
+- min_price: float (>= 0)
+- min_avg_vol: int (>= 0)
+- min_rs_rating: int (0..99)
+- max_pct_from_52w_high: float (0..100)
+- min_volume_ratio: float (0..100)
+- min_eps_yoy: float (-500..5000)
+- min_rev_yoy: float (-500..5000)
+- min_roe: float (-100..1000)
+- min_perf_26w: float (-99..2000)
+- max_atr_percentile: float (0..100)
+- stage2_only: bool
+- weekly_stage2_only: bool
+- power_trend_only: bool
+- atr_squeeze_only: bool
+- expansion_breakout_only: bool
+- mansfield_above_zero: bool
+- allow_missing_fundamentals: bool
+- hide_v6_hard: bool
+- explanation: string (繁體中文一句話說明條件)
+
+使用者需求：{clean_query}
+
+輸出 JSON："""
+
+    storage = deps.get_storage()
+    try:
+        router_res = await asyncio.wait_for(
+            ai_mod._generate_via_router(
+                nl_prompt,
+                temperature=0.1,
+                max_tokens=800,
+                structured_json=True,
+                storage=storage,
+            ),
+            timeout=15.0,
+        )
+        if router_res.text:
+            clean_json_text = router_res.text.strip().replace("```json", "").replace("```", "").strip()
+            parsed = json.loads(clean_json_text)
+            if isinstance(parsed, dict):
+                crit_source = parsed.get("criteria") if isinstance(parsed.get("criteria"), dict) else parsed
+                sanitized = _sanitize_nl_criteria(crit_source)
+                raw_univ = str(parsed.get("universe") or "all_us").strip().lower()
+                universe = raw_univ if raw_univ in _NL_ALLOWED_UNIVERSES else "all_us"
+                explanation = str(parsed.get("explanation") or "").strip()[:240]
+                if sanitized:
+                    routed_model = router_res.model_used if router_res.routed_via == "openrouter" else None
+                    return {
+                        "status": "ok",
+                        "query": clean_query,
+                        "universe": universe,
+                        "criteria": sanitized,
+                        "explanation": explanation or "AI 已解析並套用量化篩選條件。",
+                        "model_used": router_res.model_used,
+                        "routedModel": routed_model,
+                        "provider": router_res.provider,
+                        "source": router_res.provider,
+                    }
+    except Exception as nl_err:
+        logger.debug("NL screener AI parse fallback notice: %s", nl_err)
+
+    fb_universe, fb_criteria, fb_expl = parse_screener_nl_rule_based(clean_query)
+    return {
+        "status": "ok",
+        "query": clean_query,
+        "universe": fb_universe,
+        "criteria": fb_criteria,
+        "explanation": fb_expl,
+        "model_used": None,
+        "routedModel": None,
+        "provider": "rule_based",
+        "source": "rule_based",
     }
 
 

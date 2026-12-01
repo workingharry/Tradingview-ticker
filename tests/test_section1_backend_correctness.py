@@ -489,7 +489,7 @@ class TestS108ScreenerCriteriaValidation(unittest.TestCase):
     """S1-08: Verifies 422 HTTP response on invalid screener criteria and 200 on null defaults."""
 
     def test_invalid_criteria_returns_422(self):
-        """min_rs_rating='abc' -> 422 with 'min_rs_rating' in error fields."""
+        """min_rs_rating='abc' -> 422 with unified error envelope containing 'min_rs_rating' in details.fields."""
         with patch("engine.client.TradingViewAsyncClient.start", new_callable=AsyncMock), \
              patch("engine.client.TradingViewAsyncClient.stop", new_callable=AsyncMock), \
              patch("api.history.fetch_binance_history", new_callable=AsyncMock, return_value=[]), \
@@ -500,8 +500,10 @@ class TestS108ScreenerCriteriaValidation(unittest.TestCase):
             })
             self.assertEqual(resp.status_code, 422)
             data = resp.json()
-            self.assertEqual(data["error"], "Invalid screener criteria")
-            self.assertIn("min_rs_rating", data["fields"])
+            self.assertIsInstance(data.get("error"), dict)
+            self.assertEqual(data["error"].get("code"), "INVALID_SCREENER_CRITERIA")
+            self.assertEqual(data["error"].get("message"), "Invalid screener criteria")
+            self.assertIn("min_rs_rating", data["error"].get("details", {}).get("fields", []))
 
     def test_null_criteria_returns_200_with_defaults(self):
         """null values for criteria use default values and return 200."""

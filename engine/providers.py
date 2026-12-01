@@ -209,13 +209,22 @@ class PolygonDataProvider(BaseMarketDataProvider):
         http_client: Optional[httpx.AsyncClient] = None,
         timeout: float = 6.0,
     ):
-        self._api_key = api_key or os.environ.get("POLYGON_API_KEY", "")
+        self._api_key = api_key or ""
         self._client = http_client
         self._timeout = timeout
 
     @property
     def api_key(self) -> str:
-        return self._api_key or os.environ.get("POLYGON_API_KEY", "")
+        if self._api_key:
+            return self._api_key
+        try:
+            from engine.secrets_store import get_secrets_store
+            stored = get_secrets_store().get_secret("polygon")
+            if stored:
+                return stored
+        except Exception:
+            pass
+        return os.environ.get("POLYGON_API_KEY", "")
 
     @property
     def name(self) -> str:
@@ -306,18 +315,36 @@ class AlpacaDataProvider(BaseMarketDataProvider):
         http_client: Optional[httpx.AsyncClient] = None,
         timeout: float = 6.0,
     ):
-        self._key_id = api_key_id or os.environ.get("APCA_API_KEY_ID", "")
-        self._secret_key = api_secret_key or os.environ.get("APCA_API_SECRET_KEY", "")
+        self._key_id = api_key_id or ""
+        self._secret_key = api_secret_key or ""
         self._client = http_client
         self._timeout = timeout
 
     @property
     def key_id(self) -> str:
-        return self._key_id or os.environ.get("APCA_API_KEY_ID", "")
+        if self._key_id:
+            return self._key_id
+        try:
+            from engine.secrets_store import get_secrets_store
+            k, _ = get_secrets_store().get_secret_pair("alpaca")
+            if k:
+                return k
+        except Exception:
+            pass
+        return os.environ.get("APCA_API_KEY_ID", "")
 
     @property
     def secret_key(self) -> str:
-        return self._secret_key or os.environ.get("APCA_API_SECRET_KEY", "")
+        if self._secret_key:
+            return self._secret_key
+        try:
+            from engine.secrets_store import get_secrets_store
+            _, s = get_secrets_store().get_secret_pair("alpaca")
+            if s:
+                return s
+        except Exception:
+            pass
+        return os.environ.get("APCA_API_SECRET_KEY", "")
 
     @property
     def name(self) -> str:

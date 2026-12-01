@@ -72,31 +72,68 @@ CA_BUNDLE_PATH: Optional[str] = init_certifi_ca_bundle()
 
 
 class RedactTokenFilter(logging.Filter):
-    """Redacts session token parameter values from log records to prevent secret leakage in access logs."""
+    """Redacts session tokens and BYOK API keys from log records to prevent secret leakage."""
 
     _TOKEN_RE = re.compile(r"(token=)[^&\s]+", re.IGNORECASE)
+    _QUERY_KEY_RE = re.compile(r"((?:api_?key)=)[^&\s]+", re.IGNORECASE)
+    _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-+=]+", re.IGNORECASE)
+    _OPENROUTER_RE = re.compile(r"sk-or-v1-[A-Za-z0-9_-]{8,}")
+    _GEMINI_RE = re.compile(r"AIza[A-Za-z0-9_-]{16,}")
+    _HEADER_KEY_RE = re.compile(
+        r"((?:X-(?:Finnhub-Token|Goog-Api-Key|Terminal-Token|Session-Token|Apca-Api-Key-Id|Apca-Api-Secret-Key))\s*[:=]\s*)([^\s,'\"}\]]+)",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _redact_string(cls, text: str) -> str:
+        redacted = cls._TOKEN_RE.sub(r"\1[REDACTED]", text)
+        redacted = cls._QUERY_KEY_RE.sub(r"\1[REDACTED]", redacted)
+        redacted = cls._BEARER_RE.sub(r"\1[REDACTED]", redacted)
+        redacted = cls._OPENROUTER_RE.sub("[REDACTED_OPENROUTER_KEY]", redacted)
+        redacted = cls._GEMINI_RE.sub("[REDACTED_GEMINI_KEY]", redacted)
+        redacted = cls._HEADER_KEY_RE.sub(r"\1[REDACTED]", redacted)
+        try:
+            from engine.secrets_store import get_secrets_store
+            for sec_val in get_secrets_store().iter_active_secret_values():
+                if sec_val and len(sec_val) >= 6 and sec_val in redacted:
+                    redacted = redacted.replace(sec_val, "[REDACTED]")
+        except Exception:
+            pass
+        return redacted
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
-            record.msg = self._TOKEN_RE.sub(r"\1[REDACTED]", record.msg)
+            record.msg = self._redact_string(record.msg)
         if record.args:
             if isinstance(record.args, tuple):
                 record.args = tuple(
-                    self._TOKEN_RE.sub(r"\1[REDACTED]", a) if isinstance(a, str) else a
+                    self._redact_string(a) if isinstance(a, str) else a
                     for a in record.args
                 )
             elif isinstance(record.args, dict):
                 record.args = {
-                    k: (self._TOKEN_RE.sub(r"\1[REDACTED]", v) if isinstance(v, str) else v)
+                    k: (self._redact_string(v) if isinstance(v, str) else v)
                     for k, v in record.args.items()
                 }
         return True
 
 
 def setup_log_redaction_filters() -> None:
-    """Attaches RedactTokenFilter to uvicorn.access and uvicorn.error loggers."""
+    """Attaches RedactTokenFilter to server, HTTP client, and engine loggers."""
     flt = RedactTokenFilter()
-    for name in ("uvicorn.access", "uvicorn.error", "uvicorn"):
+    for name in (
+        "uvicorn.access",
+        "uvicorn.error",
+        "uvicorn",
+        "httpx",
+        "httpcore",
+        "tradingview.server",
+        "tradingview.secrets",
+        "tradingview.ai_router",
+        "tradingview.free_data",
+        "tradingview.screener",
+        "tradingview.providers",
+    ):
         log_obj = logging.getLogger(name)
         if not any(isinstance(f, RedactTokenFilter) for f in log_obj.filters):
             log_obj.addFilter(flt)

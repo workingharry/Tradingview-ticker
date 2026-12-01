@@ -495,5 +495,152 @@ class TestFreeDataProviders(unittest.TestCase):
         self.assertFalse(any("financialmodelingprep.com" in u or "alphavantage.co" in u for u in called_urls))
 
 
+class TestScreenerNlParseAndEnrichment(unittest.TestCase):
+    """Stage D1 tests for POST /api/screener/nl-parse, router-backed ai-summary, and top-N enrichment."""
+
+    def setUp(self) -> None:
+        from engine.storage import close_storage
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.secrets_file = Path(self.tmp_dir.name) / "secrets.json"
+        self.db_file = Path(self.tmp_dir.name) / "terminal.sqlite"
+        self.orig_env = os.environ.copy()
+        os.environ["TERMINAL_SECRETS_PATH"] = str(self.secrets_file)
+        os.environ["TERMINAL_DB_PATH"] = str(self.db_file)
+        close_storage()
+        reset_secrets_store()
+
+        self._tv_start = patch("engine.client.TradingViewAsyncClient.start", new_callable=AsyncMock)
+        self._tv_stop = patch("engine.client.TradingViewAsyncClient.stop", new_callable=AsyncMock)
+        self._tv_start.start()
+        self._tv_stop.start()
+
+    def tearDown(self) -> None:
+        from engine.storage import close_storage
+        self._tv_start.stop()
+        self._tv_stop.stop()
+        close_storage()
+        reset_secrets_store()
+        os.environ.clear()
+        os.environ.update(self.orig_env)
+        self.tmp_dir.cleanup()
+
+    def test_nl_parse_validation_ai_sanitization_and_rule_fallback(self) -> None:
+        from fastapi.testclient import TestClient
+        import server
+        from engine.ai_router import AiGenerationResult
+
+        with TestClient(server.app) as client:
+            # 1. Empty / blank query -> 422 unified error envelope
+            bad_res = client.post("/api/screener/nl-parse", json={"query": "   "})
+            self.assertEqual(bad_res.status_code, 422)
+            self.assertEqual(bad_res.json()["error"]["code"], "VALIDATION_ERROR")
+
+            # 2. Deterministic rule-based fallback when offline
+            with patch("api.ai._generate_via_router", new_callable=AsyncMock, return_value=AiGenerationResult(
+                text=None, model_used=None, routed_via="rule_based", provider="rule_based"
+            )):
+                rb_res = client.post(
+                    "/api/screener/nl-parse",
+                    json={"query": "找 Stage 2、RS 大於 85、距高點 15% 內且排除財報"},
+                )
+            self.assertEqual(rb_res.status_code, 200)
+            rb_data = rb_res.json()
+            self.assertEqual(rb_data["provider"], "rule_based")
+            self.assertTrue(rb_data["criteria"]["stage2_only"])
+            self.assertEqual(rb_data["criteria"]["min_rs_rating"], 85)
+            self.assertEqual(rb_data["criteria"]["max_pct_from_52w_high"], 15.0)
+            self.assertTrue(rb_data["criteria"]["hide_v6_hard"])
+
+            # 3. AI JSON output is sanitized strictly against whitelist & bounds (unknown/out-of-range fields stripped)
+            untrusted_ai_json = json.dumps({
+                "universe": "malicious_universe",
+                "criteria": {
+                    "min_rs_rating": 250,          # out of bounds 0..99 -> dropped
+                    "max_pct_from_52w_high": 12.0, # valid
+                    "stage2_only": True,           # valid
+                    "arbitrary_xss_field": "<script>alert(1)</script>",
+                },
+                "explanation": "強勢領頭羊篩選條件",
+            })
+            with patch("api.ai._generate_via_router", new_callable=AsyncMock, return_value=AiGenerationResult(
+                text=f"```json\n{untrusted_ai_json}\n```",
+                model_used="nvidia/nemotron-3-ultra-550b-a55b:free",
+                routed_via="openrouter",
+                provider="openrouter/free",
+            )):
+                ai_res = client.post("/api/screener/nl-parse", json={"query": "Strong Stage 2 within 12% of high"})
+            self.assertEqual(ai_res.status_code, 200)
+            ai_data = ai_res.json()
+            self.assertEqual(ai_data["provider"], "openrouter/free")
+            self.assertEqual(ai_data["routedModel"], "nvidia/nemotron-3-ultra-550b-a55b:free")
+            self.assertEqual(ai_data["universe"], "all_us")
+            self.assertEqual(ai_data["criteria"], {"max_pct_from_52w_high": 12.0, "stage2_only": True})
+            self.assertNotIn("arbitrary_xss_field", ai_data["criteria"])
+            self.assertNotIn("min_rs_rating", ai_data["criteria"])
+
+    def test_screener_ai_summary_attribution_and_top_n_enrichment(self) -> None:
+        from fastapi.testclient import TestClient
+        import server
+        from engine.ai_router import AiGenerationResult
+
+        with TestClient(server.app) as client:
+            with patch("api.ai._generate_via_router", new_callable=AsyncMock, return_value=AiGenerationResult(
+                text="領頭羊動能集中於半導體。",
+                model_used="nvidia/nemotron-3-ultra-550b-a55b:free",
+                routed_via="openrouter",
+                provider="openrouter/free",
+            )):
+                sum_res = client.post(
+                    "/api/screener/ai-summary",
+                    json={
+                        "items": [{"symbol": "NVDA", "name": "NVIDIA", "close": 145.0, "rs_rating": 95}],
+                        "benchmark_status": {"symbol": "SPY", "close": 590.0, "regime": "STAGE_2_STRONG_UPTREND"},
+                        "risk_dollar": 500,
+                    },
+                )
+            self.assertEqual(sum_res.status_code, 200)
+            s_data = sum_res.json()
+            self.assertEqual(s_data["summary"], "領頭羊動能集中於半導體。")
+            self.assertEqual(s_data["provider"], "openrouter/free")
+            self.assertEqual(s_data["routed_model"], "nvidia/nemotron-3-ultra-550b-a55b:free")
+
+            # Scan with enrich_top_n=1 merges FINRA & SEC metadata onto top leader safely
+            bars = [
+                {
+                    "time": 1700000000 + i * 86400,
+                    "open": 100.0 + i * 0.5,
+                    "high": 102.0 + i * 0.5,
+                    "low": 99.0 + i * 0.5,
+                    "close": 101.0 + i * 0.5,
+                    "volume": 2000000.0,
+                }
+                for i in range(60)
+            ]
+            with patch("api.history.fetch_universal_history", new_callable=AsyncMock, return_value=bars), \
+                 patch("api.screener.fetch_fred_macro_regime", new_callable=AsyncMock, return_value={"status": "ok", "dgs10": 4.2}), \
+                 patch("api.screener.fetch_finra_short_volume", new_callable=AsyncMock, return_value={"status": "ok", "short_pct": 38.5, "short_ratio": 0.385}), \
+                 patch("api.screener.fetch_sec_edgar_intel", new_callable=AsyncMock, return_value={"status": "ok", "fundamentals": {"revenue_yoy_pct": 88.0}, "filings": {"form4_count_30d": 2}}):
+                scan_res = client.post(
+                    "/api/screener/scan",
+                    json={
+                        "universe": "custom",
+                        "custom_symbols": ["NVDA"],
+                        "enrich_top_n": 1,
+                        "criteria": {
+                            "stage2_only": False,
+                            "mansfield_above_zero": False,
+                            "min_rs_rating": 1,
+                            "max_pct_from_52w_high": 90.0,
+                        },
+                    },
+                )
+            self.assertEqual(scan_res.status_code, 200)
+            scan_data = scan_res.json()
+            self.assertEqual(scan_data["macro_regime"]["dgs10"], 4.2)
+            self.assertEqual(len(scan_data["items"]), 1)
+            self.assertEqual(scan_data["items"][0]["short_pct"], 38.5)
+            self.assertEqual(scan_data["items"][0]["sec_form4_count_30d"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

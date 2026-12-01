@@ -94,6 +94,7 @@ from api.history import (
     on_status_change_handler,
     router as history_router,
 )
+from api.integrations import integrations_router
 from api.symbols import (
     _resolve_known_bare_symbol,
     get_symbols,
@@ -303,6 +304,7 @@ app.include_router(symbols_router)
 app.include_router(history_router)
 app.include_router(ai_router)
 app.include_router(screener_router)
+app.include_router(integrations_router)
 app.include_router(state_router)
 app.include_router(ws_router)
 

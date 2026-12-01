@@ -22,8 +22,8 @@ from engine.client import TradingViewAsyncClient
 from engine.providers import AlpacaDataProvider, PolygonDataProvider
 from engine.storage import get_storage
 
-_poly_provider = PolygonDataProvider(os.getenv("POLYGON_API_KEY"))
-_alpaca_provider = AlpacaDataProvider(os.getenv("ALPACA_API_KEY"), os.getenv("ALPACA_SECRET_KEY"))
+_poly_provider = PolygonDataProvider()
+_alpaca_provider = AlpacaDataProvider()
 
 aggregator: Optional[TickToBarAggregator] = None
 tv_client: Optional[TradingViewAsyncClient] = None
