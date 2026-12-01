@@ -257,6 +257,20 @@ class Storage:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_screener_snapshots_sym_date ON screener_snapshots(symbol, scan_date DESC);"
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS provider_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    fetched_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                );
+                """
+            )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_provider_cache_provider_exp ON provider_cache(provider, expires_at);"
+            )
             self._conn.commit()
 
     @property
@@ -745,6 +759,123 @@ class Storage:
                 )
             self._conn.commit()
             return True
+
+    def get_provider_cache(
+        self,
+        cache_key: str,
+        *,
+        include_expired: bool = False,
+        now: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Retrieves cached external provider payload if present and unexpired."""
+        if self._closed:
+            raise RuntimeError("Cannot read from closed storage")
+        clean_key = str(cache_key or "").strip()
+        if not clean_key:
+            return None
+
+        current_ts = int(now if now is not None else time.time())
+        with self._lock:
+            cursor = self._conn.cursor()
+            cursor.execute(
+                "SELECT provider, payload_json, fetched_at, expires_at FROM provider_cache WHERE cache_key = ?;",
+                (clean_key,),
+            )
+            row = cursor.fetchone()
+            if not row:
+                return None
+            expires_at = int(row[3])
+            is_expired = expires_at <= current_ts
+            if is_expired and not include_expired:
+                return None
+            try:
+                payload = json.loads(row[1])
+            except Exception:
+                return None
+            return {
+                "cache_key": clean_key,
+                "provider": str(row[0]),
+                "payload": payload,
+                "fetched_at": int(row[2]),
+                "expires_at": expires_at,
+                "expired": is_expired,
+            }
+
+    def set_provider_cache(
+        self,
+        cache_key: str,
+        provider: str,
+        payload: Any,
+        ttl_seconds: int,
+        *,
+        fetched_at: Optional[int] = None,
+    ) -> bool:
+        """Persists or updates cached external provider data with an explicit TTL."""
+        if self._closed:
+            raise RuntimeError("Cannot write to closed storage")
+        clean_key = str(cache_key or "").strip()
+        clean_provider = str(provider or "").strip().lower()
+        if not clean_key or not clean_provider:
+            return False
+        try:
+            ttl = int(ttl_seconds)
+        except (TypeError, ValueError):
+            return False
+        if ttl <= 0:
+            return False
+
+        ts = int(fetched_at if fetched_at is not None else time.time())
+        expires_at = ts + ttl
+        payload_str = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO provider_cache (cache_key, provider, payload_json, fetched_at, expires_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    provider=excluded.provider,
+                    payload_json=excluded.payload_json,
+                    fetched_at=excluded.fetched_at,
+                    expires_at=excluded.expires_at;
+                """,
+                (clean_key, clean_provider, payload_str, ts, expires_at),
+            )
+            self._conn.commit()
+            return True
+
+    def invalidate_provider_cache(
+        self,
+        cache_key: Optional[str] = None,
+        provider: Optional[str] = None,
+        *,
+        expired_only: bool = False,
+        now: Optional[int] = None,
+    ) -> int:
+        """Deletes cached provider entries by key, provider, or expiration timestamp."""
+        if self._closed:
+            raise RuntimeError("Cannot write to closed storage")
+
+        conditions = []
+        params: List[Any] = []
+        if cache_key is not None and str(cache_key).strip():
+            conditions.append("cache_key = ?")
+            params.append(str(cache_key).strip())
+        if provider is not None and str(provider).strip():
+            conditions.append("provider = ?")
+            params.append(str(provider).strip().lower())
+        if expired_only:
+            current_ts = int(now if now is not None else time.time())
+            conditions.append("expires_at <= ?")
+            params.append(current_ts)
+
+        if not conditions:
+            return 0
+
+        where_clause = " AND ".join(conditions)
+        with self._lock:
+            cursor = self._conn.execute(f"DELETE FROM provider_cache WHERE {where_clause};", tuple(params))
+            self._conn.commit()
+            return int(cursor.rowcount or 0)
 
     def save_drawing(self, drawing: Dict[str, Any]) -> Dict[str, Any]:
         """Persists or updates a user drawing keyed by symbol with revision control."""
