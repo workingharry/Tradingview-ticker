@@ -266,20 +266,24 @@ class TestFeedbackFixesTDD(unittest.TestCase):
         self.assertIn(".drawing-toolbar.visible", self.css)
 
     def test_seam12_analysis_and_screener_buttons_hidden_by_default(self):
-        """Seam 12: Fundamentals, AI Lens, and Screener buttons are removed/hidden by default from top header."""
-        # Fundamentals & AI Lens buttons are hidden by default; Screener remains visible on toolbar
-        self.assertIn('id="fundamentalsBtn" style="display: none;"', self.html)
-        self.assertIn('id="aiLensBtn" style="display: none;"', self.html)
+        """Seam 12 (Updated per A4): Fundamentals, AI Lens & API Settings visible by default and toggleable via #chkShowAnalysisTools."""
+        # Fundamentals, AI Lens, Screener & API Settings buttons are present and visible by default (no inline display: none)
+        self.assertIn('id="fundamentalsBtn"', self.html)
+        self.assertNotIn('id="fundamentalsBtn" style="display: none;"', self.html)
+        self.assertIn('id="aiLensBtn"', self.html)
+        self.assertNotIn('id="aiLensBtn" style="display: none;"', self.html)
         self.assertIn('id="screenerBtn"', self.html)
+        self.assertIn('id="apiSettingsBtn"', self.html)
         self.assertIn('id="chkShowAnalysisTools"', self.html)
 
-        # JS defaults showAnalysisTools to false and binds controls
-        self.assertIn("showAnalysisTools: false", self.js)
+        # JS defaults showAnalysisTools to true and keeps chkShowAnalysisTools toggle binding
+        self.assertIn("showAnalysisTools: true", self.js)
         self.assertIn("chkShowAnalysisTools", self.js)
 
-        # CSS hides fundamentals and AI Lens with display: none !important by default
+        # CSS keeps #fundamentalsBtn / #aiLensBtn visible by default and supports .hidden-tool toggle
         self.assertIn("#fundamentalsBtn", self.css)
         self.assertIn("#aiLensBtn", self.css)
+        self.assertIn(".hidden-tool", self.css)
 
     def test_seam13_tradingview_spy_compare_removed_by_default(self):
         """Seam 13: TradingView SPDR S&P 500 comparison study overlay is removed by default from Scheme C."""

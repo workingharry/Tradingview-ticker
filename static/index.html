@@ -118,16 +118,23 @@
           <span id="screenerBtnLabel">智能選股</span>
         </button>
 
-        <!-- Fundamentals & AI Analysis Trigger (Removed/Hidden by default per user request) -->
-        <button class="tool-btn" id="fundamentalsBtn" style="display: none;" title="Fundamental Analysis & AI Diagnosis">
+        <!-- Fundamentals & AI Analysis Trigger (Visible by default per A4; toggleable via #chkShowAnalysisTools) -->
+        <button type="button" class="tool-btn" id="fundamentalsBtn" title="Fundamental Analysis & AI Diagnosis">
           <span class="tool-icon">📊</span>
           <span id="fundamentalsBtnLabel">財報分析</span>
         </button>
 
-        <!-- AI Agent Lens Decision Engine Trigger (Removed/Hidden by default per user request) -->
-        <button class="tool-btn" id="aiLensBtn" style="display: none;" title="AI Agent Lens (Non-Repainting Decision Engine)">
+        <!-- AI Agent Lens Decision Engine Trigger (Visible by default per A4; toggleable via #chkShowAnalysisTools) -->
+        <button type="button" class="tool-btn" id="aiLensBtn" title="AI Agent Lens (Non-Repainting Decision Engine)">
           <span class="tool-icon">🤖</span>
           <span id="aiLensBtnLabel">AI Lens</span>
+        </button>
+
+        <!-- BYOK API Keys & Free AI/Data Settings Trigger -->
+        <button type="button" class="tool-btn" id="apiSettingsBtn" title="API 金鑰管理與 OpenRouter 免費 AI 路由設定">
+          <span class="api-status-dot status-unconfigured" id="apiStatusDot" aria-hidden="true"></span>
+          <span class="tool-icon">⚙️</span>
+          <span id="apiSettingsBtnLabel">API / AI 設定</span>
         </button>
 
         <!-- Relative Strength (RS) Benchmark Status Badge -->
@@ -518,7 +525,7 @@
           <span class="ind-name">顯示左側繪圖工具欄 (Show Left Drawing Toolbar)</span>
         </label>
         <label class="ind-toggle-row">
-          <input type="checkbox" id="chkShowAnalysisTools" />
+          <input type="checkbox" id="chkShowAnalysisTools" checked />
           <span class="color-dot dot-gray"></span>
           <span class="ind-name">顯示財報/AI Lens/選股按鈕 (Show Analysis Tools)</span>
         </label>
@@ -825,10 +832,45 @@
             <span class="metric-card-val" id="fundRevGrowth">--</span>
           </div>
         </div>
+        <div class="intel-section-block" id="fundIntelSection">
+          <div class="intel-section-header">
+            <span class="intel-section-title">📡 免金鑰＆免費 API 深度情報 (SEC / FINRA / Cboe / FRED)</span>
+            <span class="intel-sources-meta" id="fundIntelSourcesStatus">載入中...</span>
+          </div>
+          <div class="intel-grid" id="fundIntelGrid">
+            <div class="metric-card intel-card">
+              <span class="metric-card-title">FINRA 做空比例 (Reg SHO)</span>
+              <span class="metric-card-val" id="fundIntelShortRatio">--</span>
+              <span class="intel-sub" id="fundIntelShortSub">--</span>
+            </div>
+            <div class="metric-card intel-card">
+              <span class="metric-card-title">Cboe ATM IV / Put-Call</span>
+              <span class="metric-card-val" id="fundIntelCboeIv">--</span>
+              <span class="intel-sub" id="fundIntelCboePc">--</span>
+            </div>
+            <div class="metric-card intel-card">
+              <span class="metric-card-title">SEC EDGAR 財報與申報</span>
+              <span class="metric-card-val" id="fundIntelSecSummary">--</span>
+              <span class="intel-sub" id="fundIntelSecFilings">--</span>
+            </div>
+            <div class="metric-card intel-card">
+              <span class="metric-card-title">FRED 宏觀 (10Y / 10Y-2Y)</span>
+              <span class="metric-card-val" id="fundIntelFred10y">--</span>
+              <span class="intel-sub" id="fundIntelFredRegime">--</span>
+            </div>
+          </div>
+          <div class="intel-provider-row" id="fundIntelProviderInsights" style="display: none;">
+            <span class="intel-insight-pill" id="fundIntelFinnhubSummary">--</span>
+            <div class="intel-news-list" id="fundIntelNewsList"></div>
+          </div>
+        </div>
         <div class="ai-analysis-container">
           <div class="ai-analysis-header">
-            <span class="ai-header-title">🤖 AI 投資長分析診斷 (Gemini Pro)</span>
-            <span class="ai-model-tag" id="fundamentalsModelTag">--</span>
+            <span class="ai-header-title">🤖 AI 投資長分析診斷</span>
+            <div class="ai-header-right">
+              <span class="ai-model-tag" id="fundamentalsModelTag">--</span>
+              <button type="button" class="btn-secondary modal-shortcut-btn" id="openApiSettingsFromFundBtn">⚙️ 管理 API Key</button>
+            </div>
           </div>
           <div class="ai-analysis-content" id="fundamentalsAiContent">
             <!-- Structured AI diagnosis content -->
@@ -913,8 +955,11 @@
         </div>
       </div>
       <div class="modal-footer">
-        <span id="aiLensModelNotice" class="ai-model-tag">Model: gemini-3.5-flash</span>
-        <button class="btn-secondary" id="closeAiLensFooterBtn">關閉</button>
+        <span id="aiLensModelNotice" class="ai-model-tag">Model: --</span>
+        <div class="modal-footer-actions">
+          <button type="button" class="btn-secondary modal-shortcut-btn" id="openApiSettingsFromLensBtn">⚙️ 管理 API Key</button>
+          <button type="button" class="btn-secondary" id="closeAiLensFooterBtn">關閉</button>
+        </div>
       </div>
     </div>
   </div>
@@ -947,6 +992,14 @@
       </div>
 
       <div class="screener-controls-bar">
+        <div class="screener-nl-bar" id="screenerNlBar">
+          <label class="sc-label" for="screenerNlInput">🤖 NL 智能選股:</label>
+          <input type="text" id="screenerNlInput" class="screener-text-input screener-nl-input" placeholder="例如：Stage 2、RS 大於 85、距 52W 高點 15% 內且 VCP 波動收縮" autocomplete="off" />
+          <button type="button" class="btn-secondary screener-nl-btn" id="screenerNlParseBtn">✨ 解析並套用</button>
+          <span class="screener-nl-status" id="screenerNlStatus" aria-live="polite"></span>
+          <span class="ai-model-tag screener-ai-model-tag" id="screenerAiModelTag">Model: --</span>
+        </div>
+
         <div class="screener-control-group">
           <label class="sc-label" for="screenerUniverseSelect">股票池:</label>
           <select id="screenerUniverseSelect" class="screener-select">
@@ -1071,7 +1124,8 @@
         <div class="ai-box-header">
           <div class="ai-box-title-group">
             <span class="ai-box-icon">🤖</span>
-            <span class="ai-box-title">Gemini AI 動能與領頭羊綜述</span>
+            <span class="ai-box-title">AI 動能與領頭羊綜述</span>
+            <span class="ai-model-tag" id="screenerSummaryModelTag">--</span>
           </div>
           <button class="ai-box-close" id="closeScreenerAiBox">✕</button>
         </div>
@@ -1157,6 +1211,256 @@
       <div class="modal-footer heatmap-footer">
         <span class="heatmap-footer-tip" id="heatmapFooterTip">💡 點選任一個股方塊可直接切換主圖；方塊寬度依 50D 成交量放大，滑鼠懸停可查看完整量化指標</span>
         <button class="btn-secondary" id="closeHeatmapFooterBtn">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BYOK API Keys & Free Router Settings Modal -->
+  <div class="modal-overlay" id="apiSettingsModal" role="dialog" aria-modal="true" aria-labelledby="apiSettingsTitle" style="display: none;">
+    <div class="modal-dialog api-settings-dialog">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-icon">⚙️</span>
+          <span class="modal-title" id="apiSettingsTitle">BYOK API 金鑰與免費數據源設定</span>
+          <span class="fundamentals-symbol-tag" id="apiStorageBackendBadge">SecretsStore</span>
+        </div>
+        <button type="button" class="modal-close" id="closeApiSettingsModal" aria-label="關閉設定視窗">✕</button>
+      </div>
+
+      <div class="api-settings-body">
+        <div class="api-security-banner" id="apiSettingsGlobalStatus" aria-live="polite">
+          🔒 所有 API Key 僅保存於本機後端 Keychain / 0600 權限檔案，送出後立即清空輸入框，絕不寫入瀏覽器 localStorage。
+        </div>
+
+        <!-- Section 1: Free AI Inference Engines & Routing -->
+        <section class="api-section" aria-labelledby="apiAiSectionTitle">
+          <div class="api-section-heading">
+            <h3 class="api-section-title" id="apiAiSectionTitle">🤖 免費 AI 推理引擎</h3>
+            <span class="api-section-sub">支援 OpenRouter 零成本 `:free` 路由與 Gemini 免費層自動備援</span>
+          </div>
+
+          <div class="api-routing-card" id="aiRoutingCard">
+            <div class="api-routing-grid">
+              <div class="api-field-group">
+                <label class="api-field-label" for="aiRoutingPriority">AI 優先順序</label>
+                <select id="aiRoutingPriority" class="screener-select api-routing-select">
+                  <option value="openrouter_first" selected>OpenRouter (:free) 優先 ➔ Gemini 備援</option>
+                  <option value="gemini_first">Gemini 免費層優先 ➔ OpenRouter (:free) 備援</option>
+                  <option value="openrouter_only">僅限 OpenRouter (:free)</option>
+                  <option value="gemini_only">僅限 Gemini 免費層</option>
+                </select>
+              </div>
+              <div class="api-field-group">
+                <label class="api-field-label" for="aiRoutingOpenRouterModel">OpenRouter Model Slug</label>
+                <input type="text" id="aiRoutingOpenRouterModel" class="screener-text-input" value="openrouter/free" placeholder="openrouter/free 或 model:free" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+              </div>
+            </div>
+            <div class="api-routing-footer">
+              <label class="ind-toggle-row api-zerocost-toggle" for="aiRoutingZeroCostOnly">
+                <input type="checkbox" id="aiRoutingZeroCostOnly" checked />
+                <span class="ind-name">僅限零費用 `:free` 模型 (Strict $0.00 Guardrail)</span>
+              </label>
+              <div class="api-routing-actions">
+                <span class="api-probe-feedback" id="aiRoutingStatusMsg" aria-live="polite"></span>
+                <button type="button" class="btn-primary" id="saveAiRoutingBtn">💾 儲存 AI 路由設定</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="api-provider-list">
+            <div class="provider-card status-unconfigured" id="apiCard_openrouter" data-provider="openrouter">
+              <div class="provider-card-header">
+                <div class="provider-title-wrap">
+                  <span class="provider-name">OpenRouter (Free Router)</span>
+                  <span class="provider-quota-badge">$0.00 (openrouter/free &amp; :free)</span>
+                </div>
+                <div class="provider-status-wrap">
+                  <span class="provider-current-key" id="apiCurrent_openrouter">載入中...</span>
+                  <span class="provider-test-badge badge-untested" id="apiBadge_openrouter">未測試</span>
+                </div>
+              </div>
+              <div class="provider-input-row">
+                <label class="api-inline-label" for="apiKeyInput_openrouter">API Key</label>
+                <input type="password" id="apiKeyInput_openrouter" class="api-key-input" placeholder="sk-or-v1-...（儲存後即清空）" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" class="btn-secondary api-action-btn" id="apiTestBtn_openrouter" data-provider="openrouter" data-action="test">🧪 測試連線</button>
+                <button type="button" class="btn-primary api-action-btn" id="apiSaveBtn_openrouter" data-provider="openrouter" data-action="save">💾 安裝</button>
+                <button type="button" class="btn-danger-outline api-action-btn" id="apiDeleteBtn_openrouter" data-provider="openrouter" data-action="delete">🗑️ 移除</button>
+              </div>
+              <div class="api-probe-feedback" id="apiFeedback_openrouter" aria-live="polite"></div>
+            </div>
+
+            <div class="provider-card status-unconfigured" id="apiCard_gemini" data-provider="gemini">
+              <div class="provider-card-header">
+                <div class="provider-title-wrap">
+                  <span class="provider-name">Google Gemini (AI Studio)</span>
+                  <span class="provider-quota-badge">Free tier waterfall (gemini-2.5-flash)</span>
+                </div>
+                <div class="provider-status-wrap">
+                  <span class="provider-current-key" id="apiCurrent_gemini">載入中...</span>
+                  <span class="provider-test-badge badge-untested" id="apiBadge_gemini">未測試</span>
+                </div>
+              </div>
+              <div class="provider-input-row">
+                <label class="api-inline-label" for="apiKeyInput_gemini">API Key</label>
+                <input type="password" id="apiKeyInput_gemini" class="api-key-input" placeholder="AIza...（儲存後即清空）" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" class="btn-secondary api-action-btn" id="apiTestBtn_gemini" data-provider="gemini" data-action="test">🧪 測試連線</button>
+                <button type="button" class="btn-primary api-action-btn" id="apiSaveBtn_gemini" data-provider="gemini" data-action="save">💾 安裝</button>
+                <button type="button" class="btn-danger-outline api-action-btn" id="apiDeleteBtn_gemini" data-provider="gemini" data-action="delete">🗑️ 移除</button>
+              </div>
+              <div class="api-probe-feedback" id="apiFeedback_gemini" aria-live="polite"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 2: Free US Equity Data Sources -->
+        <section class="api-section" aria-labelledby="apiDataSectionTitle">
+          <div class="api-section-heading">
+            <h3 class="api-section-title" id="apiDataSectionTitle">📡 免費美股數據源</h3>
+            <span class="api-section-sub">官方免 Key 層開箱即用，選填免費 Key 可解鎖新聞情緒與高頻 K 線補強</span>
+          </div>
+
+          <div class="zero-auth-strip" id="zeroAuthSourcesStrip">
+            <div class="zero-auth-pill"><span class="api-status-dot api-dot-ready"></span><span>SEC EDGAR (XBRL / Form 4) • 常駐啟用</span></div>
+            <div class="zero-auth-pill"><span class="api-status-dot api-dot-ready"></span><span>FINRA Reg SHO (做空比例) • 常駐啟用</span></div>
+            <div class="zero-auth-pill"><span class="api-status-dot api-dot-ready"></span><span>FRED Macro (10Y / OAS) • 常駐啟用</span></div>
+            <div class="zero-auth-pill"><span class="api-status-dot api-dot-ready"></span><span>Cboe Options (ATM IV / P-C) • 常駐啟用</span></div>
+          </div>
+
+          <div class="api-provider-list">
+            <div class="provider-card status-always-on" id="apiCard_sec_edgar" data-provider="sec_edgar">
+              <div class="provider-card-header">
+                <div class="provider-title-wrap">
+                  <span class="provider-name">SEC EDGAR (User-Agent 聯絡識別)</span>
+                  <span class="provider-quota-badge">免密碼常駐啟用 • 8 req/s</span>
+                </div>
+                <div class="provider-status-wrap">
+                  <span class="provider-current-key" id="apiCurrent_sec_edgar">合規預設 User-Agent</span>
+                  <span class="provider-test-badge badge-untested" id="apiBadge_sec_edgar">常駐啟用</span>
+                </div>
+              </div>
+              <div class="provider-input-row">
+                <label class="api-inline-label" for="apiConfigUa_sec_edgar">User-Agent</label>
+                <input type="text" id="apiConfigUa_sec_edgar" class="api-key-input" placeholder="MomentumSwingTerminal yourname@example.com" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" class="btn-secondary api-action-btn" id="apiTestBtn_sec_edgar" data-provider="sec_edgar" data-action="test">🧪 測試連線</button>
+                <button type="button" class="btn-primary api-action-btn" id="apiSaveBtn_sec_edgar" data-provider="sec_edgar" data-action="save">💾 安裝</button>
+                <button type="button" class="btn-danger-outline api-action-btn" id="apiDeleteBtn_sec_edgar" data-provider="sec_edgar" data-action="delete">🗑️ 移除</button>
+              </div>
+              <div class="api-probe-feedback" id="apiFeedback_sec_edgar" aria-live="polite"></div>
+            </div>
+
+            <div class="provider-card status-unconfigured" id="apiCard_finnhub" data-provider="finnhub">
+              <div class="provider-card-header">
+                <div class="provider-title-wrap">
+                  <span class="provider-name">Finnhub (基本面 / 分析師 / 新聞情緒)</span>
+                  <span class="provider-quota-badge">60 req/min 免費層</span>
+                </div>
+                <div class="provider-status-wrap">
+                  <span class="provider-current-key" id="apiCurrent_finnhub">載入中...</span>
+                  <span class="provider-test-badge badge-untested" id="apiBadge_finnhub">未測試</span>
+                </div>
+              </div>
+              <div class="provider-input-row">
+                <label class="api-inline-label" for="apiKeyInput_finnhub">API Key</label>
+                <input type="password" id="apiKeyInput_finnhub" class="api-key-input" placeholder="選填 Finnhub Token（儲存後即清空）" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" class="btn-secondary api-action-btn" id="apiTestBtn_finnhub" data-provider="finnhub" data-action="test">🧪 測試連線</button>
+                <button type="button" class="btn-primary api-action-btn" id="apiSaveBtn_finnhub" data-provider="finnhub" data-action="save">💾 安裝</button>
+                <button type="button" class="btn-danger-outline api-action-btn" id="apiDeleteBtn_finnhub" data-provider="finnhub" data-action="delete">🗑️ 移除</button>
+              </div>
+              <div class="api-probe-feedback" id="apiFeedback_finnhub" aria-live="polite"></div>
+            </div>
+
+            <div class="provider-card status-unconfigured" id="apiCard_fmp" data-provider="fmp">
+              <div class="provider-card-header">
+                <div class="provider-title-wrap">
+                  <span class="provider-name">Financial Modeling Prep (FMP)</span>
+                  <span class="provider-quota-badge">250 req/day 免費層</span>
+                </div>
+                <div class="provider-status-wrap">
+                  <span class="provider-current-key" id="apiCurrent_fmp">載入中...</span>
+                  <span class="provider-test-badge badge-untested" id="apiBadge_fmp">未測試</span>
+                </div>
+              </div>
+              <div class="provider-input-row">
+                <label class="api-inline-label" for="apiKeyInput_fmp">API Key</label>
+                <input type="password" id="apiKeyInput_fmp" class="api-key-input" placeholder="選填 FMP API Key（儲存後即清空）" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" class="btn-secondary api-action-btn" id="apiTestBtn_fmp" data-provider="fmp" data-action="test">🧪 測試連線</button>
+                <button type="button" class="btn-primary api-action-btn" id="apiSaveBtn_fmp" data-provider="fmp" data-action="save">💾 安裝</button>
+                <button type="button" class="btn-danger-outline api-action-btn" id="apiDeleteBtn_fmp" data-provider="fmp" data-action="delete">🗑️ 移除</button>
+              </div>
+              <div class="api-probe-feedback" id="apiFeedback_fmp" aria-live="polite"></div>
+            </div>
+
+            <div class="provider-card status-unconfigured" id="apiCard_alphavantage" data-provider="alphavantage">
+              <div class="provider-card-header">
+                <div class="provider-title-wrap">
+                  <span class="provider-name">Alpha Vantage (單股 EPS Surprise)</span>
+                  <span class="provider-quota-badge">25 req/day • 僅單股詳情觸發</span>
+                </div>
+                <div class="provider-status-wrap">
+                  <span class="provider-current-key" id="apiCurrent_alphavantage">載入中...</span>
+                  <span class="provider-test-badge badge-untested" id="apiBadge_alphavantage">未測試</span>
+                </div>
+              </div>
+              <div class="provider-input-row">
+                <label class="api-inline-label" for="apiKeyInput_alphavantage">API Key</label>
+                <input type="password" id="apiKeyInput_alphavantage" class="api-key-input" placeholder="選填 Alpha Vantage Key（儲存後即清空）" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" class="btn-secondary api-action-btn" id="apiTestBtn_alphavantage" data-provider="alphavantage" data-action="test">🧪 測試連線</button>
+                <button type="button" class="btn-primary api-action-btn" id="apiSaveBtn_alphavantage" data-provider="alphavantage" data-action="save">💾 安裝</button>
+                <button type="button" class="btn-danger-outline api-action-btn" id="apiDeleteBtn_alphavantage" data-provider="alphavantage" data-action="delete">🗑️ 移除</button>
+              </div>
+              <div class="api-probe-feedback" id="apiFeedback_alphavantage" aria-live="polite"></div>
+            </div>
+
+            <div class="provider-card status-unconfigured" id="apiCard_alpaca" data-provider="alpaca">
+              <div class="provider-card-header">
+                <div class="provider-title-wrap">
+                  <span class="provider-name">Alpaca Markets (IEX Bars)</span>
+                  <span class="provider-quota-badge">Free IEX Market Data API v2</span>
+                </div>
+                <div class="provider-status-wrap">
+                  <span class="provider-current-key" id="apiCurrent_alpaca">載入中...</span>
+                  <span class="provider-test-badge badge-untested" id="apiBadge_alpaca">未測試</span>
+                </div>
+              </div>
+              <div class="provider-input-row provider-input-pair">
+                <label class="api-inline-label" for="apiKeyInput_alpaca">Key ID</label>
+                <input type="password" id="apiKeyInput_alpaca" class="api-key-input" placeholder="APCA_API_KEY_ID" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <label class="api-inline-label" for="apiSecretInput_alpaca">Secret</label>
+                <input type="password" id="apiSecretInput_alpaca" class="api-key-input" placeholder="APCA_API_SECRET_KEY" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" class="btn-secondary api-action-btn" id="apiTestBtn_alpaca" data-provider="alpaca" data-action="test">🧪 測試連線</button>
+                <button type="button" class="btn-primary api-action-btn" id="apiSaveBtn_alpaca" data-provider="alpaca" data-action="save">💾 安裝</button>
+                <button type="button" class="btn-danger-outline api-action-btn" id="apiDeleteBtn_alpaca" data-provider="alpaca" data-action="delete">🗑️ 移除</button>
+              </div>
+              <div class="api-probe-feedback" id="apiFeedback_alpaca" aria-live="polite"></div>
+            </div>
+
+            <div class="provider-card status-unconfigured" id="apiCard_polygon" data-provider="polygon">
+              <div class="provider-card-header">
+                <div class="provider-title-wrap">
+                  <span class="provider-name">Polygon.io (Delayed EOD Bars)</span>
+                  <span class="provider-quota-badge">Free delayed EOD bars tier</span>
+                </div>
+                <div class="provider-status-wrap">
+                  <span class="provider-current-key" id="apiCurrent_polygon">載入中...</span>
+                  <span class="provider-test-badge badge-untested" id="apiBadge_polygon">未測試</span>
+                </div>
+              </div>
+              <div class="provider-input-row">
+                <label class="api-inline-label" for="apiKeyInput_polygon">API Key</label>
+                <input type="password" id="apiKeyInput_polygon" class="api-key-input" placeholder="選填 Polygon Key（儲存後即清空）" autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" class="btn-secondary api-action-btn" id="apiTestBtn_polygon" data-provider="polygon" data-action="test">🧪 測試連線</button>
+                <button type="button" class="btn-primary api-action-btn" id="apiSaveBtn_polygon" data-provider="polygon" data-action="save">💾 安裝</button>
+                <button type="button" class="btn-danger-outline api-action-btn" id="apiDeleteBtn_polygon" data-provider="polygon" data-action="delete">🗑️ 移除</button>
+              </div>
+              <div class="api-probe-feedback" id="apiFeedback_polygon" aria-live="polite"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="modal-footer api-settings-footer">
+        <button type="button" class="btn-secondary" id="refreshApiSettingsBtn">🔄 重新整理狀態</button>
+        <button type="button" class="btn-secondary" id="closeApiSettingsFooterBtn">關閉</button>
       </div>
     </div>
   </div>

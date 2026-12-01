@@ -2115,7 +2115,7 @@ if (typeof globalThis !== "undefined") {
     showLegend: true,
     collapseLegend: false,
     showDrawingToolbar: false,
-    showAnalysisTools: false,
+    showAnalysisTools: true,
     tvCompareRs: false
   };
 
@@ -4399,13 +4399,14 @@ function applyIndicatorVisibilities() {
     drawingToolbar.classList.toggle("visible", isDtbVis);
   }
 
-  var isToolsVis = Boolean(indicatorConfig && indicatorConfig.showAnalysisTools);
+  var isToolsVis = indicatorConfig ? indicatorConfig.showAnalysisTools !== false : true;
   var toolBtnIds = ["fundamentalsBtn", "aiLensBtn"];
   for (var ti = 0; ti < toolBtnIds.length; ti++) {
     var tEl = document.getElementById(toolBtnIds[ti]);
     if (tEl) {
       tEl.style.display = isToolsVis ? "inline-flex" : "none";
       tEl.classList.toggle("visible", isToolsVis);
+      tEl.classList.toggle("hidden-tool", !isToolsVis);
     }
   }
 
@@ -5877,20 +5878,70 @@ function formatQuoteDelayBadge(quote, lang) {
   };
 }
 
-function formatModelSourceLabel(modelUsed, source) {
-  if (source === "rule_based" || !modelUsed) {
+function formatModelSourceLabel(modelUsed, source, routedModel) {
+  var src = String(source || "").trim().toLowerCase();
+  var routed = routedModel ? String(routedModel).trim() : "";
+  var modelStr = modelUsed ? String(modelUsed).trim() : "";
+  if (src === "rule_based" || (!modelStr && !routed)) {
     return "Rule-Based (Offline)";
   }
-  return String(modelUsed);
+  var effectiveModel = routed || modelStr;
+  if (
+    src === "openrouter" ||
+    src === "openrouter/free" ||
+    src.indexOf("openrouter") === 0 ||
+    (routed && src !== "gemini")
+  ) {
+    return "🤖 " + effectiveModel + " (via openrouter/free)";
+  }
+  return effectiveModel;
+}
+
+function sanitizeHttpsUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
+  var trimmed = rawUrl.trim();
+  if (trimmed.indexOf("https://") !== 0) return null;
+  if (/[\s<>"'`\\]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function clearNodeChildrenSafe(el) {
+  if (!el) return;
+  if (typeof el.removeChild === "function") {
+    while (el.firstChild) {
+      el.removeChild(el.firstChild);
+    }
+  }
+  el.textContent = "";
+}
+
+function extractApiErrorMessage(data, fallbackMsg) {
+  if (data && typeof data === "object") {
+    if (data.error && typeof data.error === "object" && data.error.message) {
+      return String(data.error.message);
+    }
+    if (typeof data.error === "string" && data.error) {
+      return data.error;
+    }
+    if (typeof data.detail === "string" && data.detail) {
+      return data.detail;
+    }
+    if (typeof data.message === "string" && data.message) {
+      return data.message;
+    }
+  }
+  return fallbackMsg || "Request failed";
 }
 
 if (typeof window !== "undefined") {
   window.formatQuoteDelayBadge = formatQuoteDelayBadge;
   window.formatModelSourceLabel = formatModelSourceLabel;
+  window.sanitizeHttpsUrl = sanitizeHttpsUrl;
 }
 if (typeof globalThis !== "undefined") {
   globalThis.formatQuoteDelayBadge = formatQuoteDelayBadge;
   globalThis.formatModelSourceLabel = formatModelSourceLabel;
+  globalThis.sanitizeHttpsUrl = sanitizeHttpsUrl;
 }
 
 function updateSymbolMetrics(symbol, quote, bar) {
@@ -7322,6 +7373,212 @@ function closeFundamentalsModalHandler() {
 var _fundSeq = 0;
 var _fundAbort = null;
 
+function resetFreeIntelGrid(statusText) {
+  var idMap = [
+    "fundIntelShortRatio",
+    "fundIntelShortSub",
+    "fundIntelCboeIv",
+    "fundIntelCboePc",
+    "fundIntelSecSummary",
+    "fundIntelSecFilings",
+    "fundIntelFred10y",
+    "fundIntelFredRegime",
+    "fundIntelFinnhubSummary"
+  ];
+  for (var i = 0; i < idMap.length; i++) {
+    var el = document.getElementById(idMap[i]);
+    if (el) el.textContent = "--";
+  }
+  var srcStatusEl = document.getElementById("fundIntelSourcesStatus");
+  if (srcStatusEl) srcStatusEl.textContent = statusText || "載入中...";
+  var insightsRow = document.getElementById("fundIntelProviderInsights");
+  if (insightsRow) insightsRow.style.display = "none";
+  var newsListEl = document.getElementById("fundIntelNewsList");
+  if (newsListEl) clearNodeChildrenSafe(newsListEl);
+}
+
+function renderSymbolFreeIntel(data) {
+  if (!data || typeof data !== "object") return;
+  var srcStatusEl = document.getElementById("fundIntelSourcesStatus");
+  var shortRatioEl = document.getElementById("fundIntelShortRatio");
+  var shortSubEl = document.getElementById("fundIntelShortSub");
+  var cboeIvEl = document.getElementById("fundIntelCboeIv");
+  var cboePcEl = document.getElementById("fundIntelCboePc");
+  var secSummaryEl = document.getElementById("fundIntelSecSummary");
+  var secFilingsEl = document.getElementById("fundIntelSecFilings");
+  var fred10yEl = document.getElementById("fundIntelFred10y");
+  var fredRegimeEl = document.getElementById("fundIntelFredRegime");
+  var insightsRow = document.getElementById("fundIntelProviderInsights");
+  var finnhubSummaryEl = document.getElementById("fundIntelFinnhubSummary");
+  var newsListEl = document.getElementById("fundIntelNewsList");
+
+  var sv = data.shortVolume || {};
+  if (shortRatioEl) {
+    if (sv.status === "ok" && (sv.short_pct !== undefined && sv.short_pct !== null)) {
+      shortRatioEl.textContent = Number(sv.short_pct).toFixed(1) + "%";
+    } else if (sv.status === "ok" && (sv.short_ratio !== undefined && sv.short_ratio !== null)) {
+      shortRatioEl.textContent = (Number(sv.short_ratio) * 100).toFixed(1) + "%";
+    } else {
+      shortRatioEl.textContent = "--";
+    }
+  }
+  if (shortSubEl) {
+    if (sv.status === "ok") {
+      shortSubEl.textContent = sv.session_date ? ("日期 " + sv.session_date) : "FINRA Reg SHO";
+    } else {
+      shortSubEl.textContent = sv.error || "無當日場外做空數據";
+    }
+  }
+
+  var opt = data.optionsFlow || {};
+  if (cboeIvEl) {
+    if (opt.status === "ok" && opt.atm_iv_pct !== undefined && opt.atm_iv_pct !== null) {
+      cboeIvEl.textContent = Number(opt.atm_iv_pct).toFixed(1) + "%";
+    } else {
+      cboeIvEl.textContent = "--";
+    }
+  }
+  if (cboePcEl) {
+    if (opt.status === "ok") {
+      var pcVol = (opt.put_call_volume_ratio !== undefined && opt.put_call_volume_ratio !== null) ? opt.put_call_volume_ratio : "--";
+      var pcOi = (opt.put_call_oi_ratio !== undefined && opt.put_call_oi_ratio !== null) ? opt.put_call_oi_ratio : "--";
+      cboePcEl.textContent = "P/C Vol " + pcVol + " • OI " + pcOi;
+    } else {
+      cboePcEl.textContent = opt.error || "無 Cboe 期權數據";
+    }
+  }
+
+  var sec = data.secFundamentals || {};
+  var secFund = sec.fundamentals || {};
+  var secFil = sec.filings || {};
+  if (secSummaryEl) {
+    if (sec.status === "ok") {
+      var secParts = [];
+      if (secFund.revenue_yoy_pct !== undefined && secFund.revenue_yoy_pct !== null) {
+        secParts.push("Rev " + (secFund.revenue_yoy_pct >= 0 ? "+" : "") + Number(secFund.revenue_yoy_pct).toFixed(1) + "%");
+      }
+      if (secFund.roe_pct !== undefined && secFund.roe_pct !== null) {
+        secParts.push("ROE " + Number(secFund.roe_pct).toFixed(1) + "%");
+      }
+      secSummaryEl.textContent = secParts.length ? secParts.join(" • ") : ("CIK " + (sec.cik || "--"));
+    } else {
+      secSummaryEl.textContent = "--";
+    }
+  }
+  if (secFilingsEl) {
+    if (sec.status === "ok") {
+      var f4 = secFil.form4_count_30d !== undefined ? secFil.form4_count_30d : 0;
+      var f8k = secFil.form8k_count_30d !== undefined ? secFil.form8k_count_30d : 0;
+      secFilingsEl.textContent = "30D: Form4×" + f4 + " / 8-K×" + f8k + (secFil.latest_10q_date ? (" • " + secFil.latest_10q_date) : "");
+    } else {
+      secFilingsEl.textContent = sec.error || "無 SEC XBRL 申報資料";
+    }
+  }
+
+  var macro = data.macro || {};
+  if (fred10yEl) {
+    fred10yEl.textContent = (macro.dgs10 !== undefined && macro.dgs10 !== null) ? ("10Y " + Number(macro.dgs10).toFixed(2) + "%") : "--";
+  }
+  if (fredRegimeEl) {
+    if (macro.status === "ok") {
+      var spreadStr = (macro.t10y2y !== undefined && macro.t10y2y !== null) ? (Number(macro.t10y2y).toFixed(2) + "%") : "--";
+      var oasStr = (macro.hy_oas !== undefined && macro.hy_oas !== null) ? Number(macro.hy_oas).toFixed(2) : "--";
+      fredRegimeEl.textContent = "10Y-2Y " + spreadStr + " • OAS " + oasStr + (macro.yield_curve ? (" (" + macro.yield_curve + ")") : "");
+    } else {
+      fredRegimeEl.textContent = "FRED 宏觀暫無法連線";
+    }
+  }
+
+  if (srcStatusEl) {
+    var sourcesObj = data.sources || {};
+    var okNames = [];
+    for (var sKey in sourcesObj) {
+      if (Object.prototype.hasOwnProperty.call(sourcesObj, sKey) && sourcesObj[sKey] && sourcesObj[sKey].status === "ok") {
+        okNames.push(sKey);
+      }
+    }
+    var msStr = data.latencyMs !== undefined && data.latencyMs !== null ? (" • " + data.latencyMs + "ms") : "";
+    srcStatusEl.textContent = okNames.length ? ("已匯總: " + okNames.join(", ") + msStr) : ("多層數據暫無回應" + msStr);
+  }
+
+  var insights = data.providerInsights || {};
+  var fh = insights.finnhub || {};
+  var fmp = insights.fmp || {};
+  var av = insights.alphavantage || {};
+  var insightParts = [];
+  if (fh.status === "ok") {
+    var fhMet = fh.metrics || {};
+    if (fhMet.roe_ttm !== undefined && fhMet.roe_ttm !== null) insightParts.push("Finnhub ROE " + Number(fhMet.roe_ttm).toFixed(1) + "%");
+    if (fh.next_earnings && fh.next_earnings.date) insightParts.push("下季財報 " + fh.next_earnings.date);
+    if (fh.recommendation && fh.recommendation.strongBuy !== undefined) {
+      insightParts.push("評級 強買" + fh.recommendation.strongBuy + "/買" + (fh.recommendation.buy || 0) + "/持" + (fh.recommendation.hold || 0));
+    }
+  }
+  if (fmp.status === "ok" && fmp.gross_profit_margin !== undefined && fmp.gross_profit_margin !== null) {
+    insightParts.push("FMP 毛利率 " + (Number(fmp.gross_profit_margin) * 100).toFixed(1) + "%");
+  }
+  if (av.status === "ok" && Array.isArray(av.recent_earnings_surprises) && av.recent_earnings_surprises.length > 0) {
+    var latestSurp = av.recent_earnings_surprises[0];
+    if (latestSurp && latestSurp.surprise_pct !== undefined && latestSurp.surprise_pct !== null) {
+      insightParts.push("AV EPS Surprise " + (latestSurp.surprise_pct >= 0 ? "+" : "") + latestSurp.surprise_pct + "%");
+    }
+  }
+
+  if (newsListEl) clearNodeChildrenSafe(newsListEl);
+  var fhNews = fh.status === "ok" && Array.isArray(fh.news) ? fh.news.slice(0, 4) : [];
+  if ((insightParts.length > 0 || fhNews.length > 0) && insightsRow) {
+    insightsRow.style.display = "flex";
+    if (finnhubSummaryEl) {
+      finnhubSummaryEl.textContent = insightParts.length ? insightParts.join(" | ") : "Finnhub 公司新聞";
+    }
+    if (newsListEl) {
+      for (var ni = 0; ni < fhNews.length; ni++) {
+        var nItem = fhNews[ni] || {};
+        var headline = String(nItem.headline || "").trim();
+        if (!headline) continue;
+        var labelText = (nItem.datetime ? (String(nItem.datetime).slice(0, 10) + " • ") : "") + headline;
+        var safeUrl = sanitizeHttpsUrl(nItem.url);
+        if (safeUrl) {
+          var linkEl = document.createElement("a");
+          linkEl.className = "intel-news-link";
+          linkEl.href = safeUrl;
+          linkEl.target = "_blank";
+          linkEl.rel = "noopener noreferrer";
+          linkEl.textContent = labelText;
+          newsListEl.appendChild(linkEl);
+        } else {
+          var spanEl = document.createElement("span");
+          spanEl.className = "intel-sub";
+          spanEl.textContent = labelText;
+          newsListEl.appendChild(spanEl);
+        }
+      }
+    }
+  } else if (insightsRow) {
+    insightsRow.style.display = "none";
+  }
+}
+
+function fetchSymbolFreeIntel(symbol, refresh, ctrl, seq) {
+  if (!symbol) return;
+  var intelUrl = "/api/analysis/" + encodeURIComponent(symbol) + "/intel" + (refresh ? "?refresh=true" : "");
+  fetch(intelUrl, ctrl ? { signal: ctrl.signal } : undefined)
+    .then(function(res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    })
+    .then(function(intelData) {
+      if (seq !== _fundSeq || symbol !== activeSymbol) return;
+      renderSymbolFreeIntel(intelData);
+    })
+    .catch(function(err) {
+      if (err && err.name === "AbortError") return;
+      if (seq !== _fundSeq || symbol !== activeSymbol) return;
+      var srcStatusEl = document.getElementById("fundIntelSourcesStatus");
+      if (srcStatusEl) srcStatusEl.textContent = "深度情報載入逾時或略過";
+    });
+}
+
 function fetchFundamentals(symbol, refresh) {
   if (!symbol) return;
   if (_fundAbort) {
@@ -7345,6 +7602,9 @@ function fetchFundamentals(symbol, refresh) {
   if (tagEl) tagEl.textContent = getSymbolDisplayName(symbol);
   if (statusEl) statusEl.textContent = refresh ? "正在重新分析與診斷..." : "正在讀取財報數據...";
   if (aiContentEl) aiContentEl.textContent = "正在透過 AI 投資長模型進行全方位量化與基本面診斷...";
+  resetFreeIntelGrid(refresh ? "刷新多層免費情報..." : "載入多層免費情報...");
+
+  fetchSymbolFreeIntel(symbol, refresh, ctrl, seq);
 
   var url = "/api/fundamentals?symbol=" + encodeURIComponent(symbol) + (refresh ? "&refresh=true" : "");
   fetch(url, ctrl ? { signal: ctrl.signal } : undefined)
@@ -7360,7 +7620,7 @@ function fetchFundamentals(symbol, refresh) {
         statusEl.textContent = (data.cached ? "📦 快取報告" : "⚡ 最新診斷") + (updateTimeStr ? " (" + updateTimeStr + ")" : "");
       }
       if (modelTagEl) {
-        modelTagEl.textContent = formatModelSourceLabel(data.model_used || data.model, data.source);
+        modelTagEl.textContent = formatModelSourceLabel(data.model_used || data.model, data.source || data.provider, data.routed_model || data.routedModel);
       }
 
       if (h52El) h52El.textContent = metrics.fifty_two_week_high ? formatPrice(metrics.fifty_two_week_high, symbol) : "--";
@@ -7472,8 +7732,8 @@ function fetchAiLens(symbol, timeframe, refresh) {
         statusEl.textContent = (data.cached ? "📦 快取快照" : "⚡ 最新分析") + (updateTimeStr ? " (" + updateTimeStr + ")" : "");
       }
       if (modelNoticeEl) {
-        var effectiveSource = data.source || decision.source;
-        modelNoticeEl.textContent = "Model: " + formatModelSourceLabel(rep.model_used || data.model, effectiveSource);
+        var effectiveSource = data.source || decision.source || data.provider;
+        modelNoticeEl.textContent = "Model: " + formatModelSourceLabel(rep.model_used || data.model, effectiveSource, data.routed_model || rep.routed_model);
       }
 
       if (biasEl) {
@@ -8017,22 +8277,10 @@ function toggleScreenerDock() {
   }
 }
 
-function applyScreenerPreset(presetId) {
-  var delBtn = document.getElementById("screenerDeletePresetBtn");
-  var cfg = null;
-  if (presetId.startsWith("custom_")) {
-    var cName = presetId.replace("custom_", "");
-    activeCustomPresetName = cName;
-    var cPresets = getCustomScreenerPresets();
-    cfg = cPresets[cName];
-    if (delBtn) delBtn.style.display = "inline-flex";
-  } else {
-    activeCustomPresetName = null;
-    cfg = SCREENER_PRESET_CONFIGS[presetId];
-    if (delBtn) delBtn.style.display = "none";
-  }
-  if (!cfg) return;
+var activeExtraNlCriteria = {};
 
+function applyScreenerCriteriaToInputs(cfg) {
+  if (!cfg || typeof cfg !== "object") return;
   var rsInput = document.getElementById("scMinRsRating");
   var stage2Chk = document.getElementById("scStage2Only");
   var weeklyStage2Chk = document.getElementById("scWeeklyStage2Only");
@@ -8047,7 +8295,6 @@ function applyScreenerPreset(presetId) {
   var allowMissingChk = document.getElementById("scAllowMissingFundamentals");
   var minPerf26wInput = document.getElementById("scMinPerf26W");
   var hideV6Chk = document.getElementById("scHideV6Hard");
-  var riskInput = document.getElementById("scRiskDollar");
 
   if (minPriceInput && cfg.min_price !== undefined) minPriceInput.value = cfg.min_price;
   if (minAvgVolInput && cfg.min_avg_vol !== undefined) minAvgVolInput.value = cfg.min_avg_vol;
@@ -8063,6 +8310,26 @@ function applyScreenerPreset(presetId) {
   if (rsInput && cfg.min_rs_rating !== undefined) rsInput.value = cfg.min_rs_rating;
   if (maxHighPct && cfg.max_pct_from_52w_high !== undefined) maxHighPct.value = cfg.max_pct_from_52w_high;
   if (hideV6Chk && cfg.hide_v6_hard !== undefined) hideV6Chk.checked = Boolean(cfg.hide_v6_hard);
+}
+
+function applyScreenerPreset(presetId) {
+  activeExtraNlCriteria = {};
+  var delBtn = document.getElementById("screenerDeletePresetBtn");
+  var cfg = null;
+  if (presetId.startsWith("custom_")) {
+    var cName = presetId.replace("custom_", "");
+    activeCustomPresetName = cName;
+    var cPresets = getCustomScreenerPresets();
+    cfg = cPresets[cName];
+    if (delBtn) delBtn.style.display = "inline-flex";
+  } else {
+    activeCustomPresetName = null;
+    cfg = SCREENER_PRESET_CONFIGS[presetId];
+    if (delBtn) delBtn.style.display = "none";
+  }
+  if (!cfg) return;
+
+  applyScreenerCriteriaToInputs(cfg);
   // 風險金額屬於個人帳戶設定，載入策略預設時不覆蓋
 
   var pills = document.querySelectorAll(".screener-preset-pill");
@@ -8078,6 +8345,36 @@ function applyScreenerPreset(presetId) {
     if (sWrap) sWrap.style.display = "none";
     var cIn = document.getElementById("screenerCustomInput");
     if (cIn) cIn.style.display = "none";
+  }
+
+  runStockScreen();
+}
+
+function applyScreenerNlResult(criteriaPatch, universe) {
+  var patch = criteriaPatch && typeof criteriaPatch === "object" ? criteriaPatch : {};
+  applyScreenerCriteriaToInputs(patch);
+
+  activeExtraNlCriteria = {};
+  var extraKeys = ["atr_squeeze_only", "expansion_breakout_only", "mansfield_above_zero", "max_atr_percentile"];
+  for (var i = 0; i < extraKeys.length; i++) {
+    var k = extraKeys[i];
+    if (patch[k] !== undefined && patch[k] !== null) {
+      activeExtraNlCriteria[k] = patch[k];
+    }
+  }
+
+  var universeSel = document.getElementById("screenerUniverseSelect");
+  if (universeSel && (universe === "all_us" || universe === "us_momentum" || universe === "watchlist")) {
+    universeSel.value = universe;
+    var sWrap = document.getElementById("screenerSearchWrap");
+    if (sWrap) sWrap.style.display = "none";
+  }
+
+  var pills = document.querySelectorAll ? document.querySelectorAll(".screener-preset-pill") : [];
+  if (pills && pills.forEach) {
+    pills.forEach(function(p) {
+      p.classList.toggle("active", p.getAttribute("data-preset") === "custom");
+    });
   }
 
   runStockScreen();
@@ -8156,7 +8453,7 @@ function runStockScreen() {
     universe: universeType,
     custom_symbols: customSyms,
     risk_dollar: riskDollar,
-    criteria: {
+    criteria: Object.assign({
       min_price: minPriceInput ? parseFloat(minPriceInput.value) : 10.0,
       min_avg_vol: minAvgVolInput ? parseInt(minAvgVolInput.value, 10) : 300000,
       min_eps_yoy: minEpsVal && minEpsVal > 0 ? minEpsVal : null,
@@ -8174,7 +8471,7 @@ function runStockScreen() {
       risk_dollar: riskDollar,
       stop_atr_mult: 2.0,
       mansfield_length: 252
-    }
+    }, activeExtraNlCriteria || {})
   };
 
   fetch("/api/screener/scan", {
@@ -8186,7 +8483,11 @@ function runStockScreen() {
   .then(function(res) {
     if (!res.ok) {
       return res.text().then(function(t) {
-        throw new Error("HTTP " + res.status + " " + (t || "").slice(0, 100));
+        var msg = "";
+        try {
+          msg = extractApiErrorMessage(JSON.parse(t), "");
+        } catch (e) {}
+        throw new Error("HTTP " + res.status + (msg ? (" " + msg) : (t ? (" " + String(t).slice(0, 100)) : "")));
       });
     }
     return res.json();
@@ -8499,10 +8800,69 @@ function sortScreenerTable(col) {
   renderScreenerTable(lastScreenerResults);
 }
 
+function runScreenerNlParse() {
+  var nlInput = document.getElementById("screenerNlInput");
+  var nlBtn = document.getElementById("screenerNlParseBtn");
+  var nlStatus = document.getElementById("screenerNlStatus");
+  var nlModelTag = document.getElementById("screenerAiModelTag");
+  var rawQuery = nlInput ? String(nlInput.value || "").trim() : "";
+
+  if (!rawQuery) {
+    if (nlStatus) nlStatus.textContent = "請先輸入選股條件敘述（如：Stage 2、RS 大於 85）";
+    return;
+  }
+
+  if (nlBtn) {
+    nlBtn.disabled = true;
+    nlBtn.textContent = "⏳ 解析中...";
+  }
+  if (nlStatus) nlStatus.textContent = "正在轉換為量化篩選條件...";
+
+  fetch("/api/screener/nl-parse", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: rawQuery })
+  })
+  .then(function(res) {
+    return res.json().then(function(data) {
+      if (!res.ok) {
+        throw new Error(extractApiErrorMessage(data, "HTTP " + res.status));
+      }
+      return data;
+    });
+  })
+  .then(function(data) {
+    if (nlStatus) {
+      nlStatus.textContent = data.explanation ? String(data.explanation) : "已套用 AI 篩選條件";
+    }
+    if (nlModelTag) {
+      nlModelTag.textContent = "Model: " + formatModelSourceLabel(
+        data.model_used,
+        data.source || data.provider,
+        data.routedModel || data.routed_model
+      );
+    }
+    applyScreenerNlResult(data.criteria || {}, data.universe);
+  })
+  .catch(function(err) {
+    if (nlStatus) {
+      nlStatus.textContent = "解析失敗: " + (err && err.message ? err.message : "未知錯誤");
+    }
+  })
+  .finally(function() {
+    if (nlBtn) {
+      nlBtn.disabled = false;
+      nlBtn.textContent = "✨ 解析並套用";
+    }
+  });
+}
+
 function fetchScreenerAiSummary() {
   var aiBox = document.getElementById("screenerAiBox");
   var aiContent = document.getElementById("screenerAiContent");
   var aiBtn = document.getElementById("screenerAiBtn");
+  var nlModelTag = document.getElementById("screenerAiModelTag");
+  var sumModelTag = document.getElementById("screenerSummaryModelTag");
 
   if (!lastScreenerResults || lastScreenerResults.length === 0) {
     if (aiBox) aiBox.style.display = "block";
@@ -8511,10 +8871,9 @@ function fetchScreenerAiSummary() {
   }
 
   if (aiBox) aiBox.style.display = "block";
-  if (aiContent) aiContent.textContent = "正在連線 Gemini Pro 進行大盤趨勢與入榜動能龍頭之深度風控綜述...";
+  if (aiContent) aiContent.textContent = "正在連線 AI 路由引擎進行大盤趨勢與入榜動能龍頭之深度風控綜述...";
   if (aiBtn) aiBtn.disabled = true;
 
-  var riskInput = document.getElementById("scRiskDollar");
   var currentRisk = getRiskDollar();
 
   fetch("/api/screener/ai-summary", {
@@ -8532,6 +8891,13 @@ function fetchScreenerAiSummary() {
   })
   .then(function(data) {
     if (aiContent) aiContent.textContent = data.summary || "暫無分析報告。";
+    var labelStr = formatModelSourceLabel(
+      data.model_used || data.model,
+      data.source || data.provider,
+      data.routed_model || data.routedModel
+    );
+    if (nlModelTag) nlModelTag.textContent = "Model: " + labelStr;
+    if (sumModelTag) sumModelTag.textContent = labelStr;
   })
   .catch(function(err) {
     if (aiContent) aiContent.textContent = "AI 分析產出異常 (" + err.message + ")，請稍後重試。";
@@ -8539,6 +8905,379 @@ function fetchScreenerAiSummary() {
   .finally(function() {
     if (aiBtn) aiBtn.disabled = false;
   });
+}
+
+var BYOK_PASSWORD_INPUT_IDS = [
+  "apiKeyInput_openrouter",
+  "apiKeyInput_gemini",
+  "apiKeyInput_finnhub",
+  "apiKeyInput_fmp",
+  "apiKeyInput_alphavantage",
+  "apiKeyInput_alpaca",
+  "apiSecretInput_alpaca",
+  "apiKeyInput_polygon"
+];
+
+function clearApiSettingsPasswordInputs(targetProvider) {
+  if (targetProvider) {
+    var kEl = document.getElementById("apiKeyInput_" + targetProvider);
+    if (kEl) kEl.value = "";
+    var sEl = document.getElementById("apiSecretInput_" + targetProvider);
+    if (sEl) sEl.value = "";
+    return;
+  }
+  for (var i = 0; i < BYOK_PASSWORD_INPUT_IDS.length; i++) {
+    var el = document.getElementById(BYOK_PASSWORD_INPUT_IDS[i]);
+    if (el) el.value = "";
+  }
+}
+
+function formatCredentialSourceLabel(src) {
+  if (src === "keychain") return "Keychain";
+  if (src === "file") return "0600 File";
+  if (src === "env") return "Env";
+  return "None";
+}
+
+function setProviderFeedback(providerId, message, statusKind) {
+  var fbEl = document.getElementById("apiFeedback_" + providerId);
+  if (!fbEl) return;
+  fbEl.textContent = message || "";
+  fbEl.classList.remove("is-ok", "is-err");
+  if (statusKind === "ok") fbEl.classList.add("is-ok");
+  else if (statusKind === "err") fbEl.classList.add("is-err");
+}
+
+function renderSingleProviderStatus(p) {
+  if (!p || !p.providerId) return;
+  var pid = p.providerId;
+  var cardEl = document.getElementById("apiCard_" + pid);
+  var curEl = document.getElementById("apiCurrent_" + pid);
+  var badgeEl = document.getElementById("apiBadge_" + pid);
+
+  if (curEl) {
+    if (pid === "sec_edgar") {
+      var uaVal = p.config && p.config.user_agent ? String(p.config.user_agent) : "合規預設 User-Agent";
+      curEl.textContent = uaVal + " (" + formatCredentialSourceLabel(p.source) + ")";
+      var uaIn = document.getElementById("apiConfigUa_sec_edgar");
+      if (uaIn && p.config && p.config.user_agent) {
+        uaIn.value = String(p.config.user_agent);
+      }
+    } else if (p.configured) {
+      var maskTxt = p.maskedKey || (p.keyLast4 ? ("****" + p.keyLast4) : "****");
+      if (pid === "alpaca" && p.hasSecret) maskTxt += " (+Secret)";
+      curEl.textContent = maskTxt + " • " + formatCredentialSourceLabel(p.source);
+    } else {
+      curEl.textContent = "尚未安裝";
+    }
+  }
+
+  if (badgeEl) {
+    badgeEl.classList.remove("badge-ok", "badge-fail", "badge-pending", "badge-untested");
+    if (p.lastTestOk === true) {
+      badgeEl.classList.add("badge-ok");
+      badgeEl.textContent = "✅ 已驗證";
+    } else if (p.lastTestOk === false) {
+      badgeEl.classList.add("badge-fail");
+      badgeEl.textContent = "⚠️ 測試失敗";
+    } else if (p.configured || pid === "sec_edgar") {
+      badgeEl.classList.add("badge-pending");
+      badgeEl.textContent = pid === "sec_edgar" ? "常駐啟用" : "未測試";
+    } else {
+      badgeEl.classList.add("badge-untested");
+      badgeEl.textContent = "未安裝";
+    }
+  }
+
+  if (cardEl) {
+    cardEl.classList.remove(
+      "status-tested-ok",
+      "status-tested-fail",
+      "status-configured-untested",
+      "status-unconfigured",
+      "status-always-on"
+    );
+    if (p.lastTestOk === true) {
+      cardEl.classList.add("status-tested-ok");
+    } else if (p.lastTestOk === false) {
+      cardEl.classList.add("status-tested-fail");
+    } else if (p.configured) {
+      cardEl.classList.add("status-configured-untested");
+    } else if (pid === "sec_edgar") {
+      cardEl.classList.add("status-always-on");
+    } else {
+      cardEl.classList.add("status-unconfigured");
+    }
+  }
+}
+
+function updateTopApiStatusDot(providers) {
+  var dotEl = document.getElementById("apiStatusDot");
+  var btnEl = document.getElementById("apiSettingsBtn");
+  if (!dotEl) return;
+  var list = Array.isArray(providers) ? providers : [];
+  var configuredCount = 0;
+  var aiReady = false;
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    if (p && p.configured) {
+      configuredCount++;
+      if (p.providerId === "openrouter" || p.providerId === "gemini") {
+        aiReady = true;
+      }
+    }
+  }
+  dotEl.classList.remove("api-dot-ready", "api-dot-partial", "status-unconfigured");
+  if (aiReady) {
+    dotEl.classList.add("api-dot-ready");
+  } else if (configuredCount > 0) {
+    dotEl.classList.add("api-dot-partial");
+  } else {
+    dotEl.classList.add("status-unconfigured");
+  }
+  if (btnEl) {
+    btnEl.title = aiReady
+      ? ("AI 推理與免費美股數據源已就緒（已設定 " + configuredCount + " 項）")
+      : "免 Key 官方數據源已啟用；點擊安裝 OpenRouter / Gemini 免費 Key";
+  }
+}
+
+function renderIntegrationsStatus(data) {
+  if (!data || typeof data !== "object") return;
+  var backendBadge = document.getElementById("apiStorageBackendBadge");
+  if (backendBadge && data.storageBackend) {
+    backendBadge.textContent = data.storageBackend === "keychain" ? "macOS Keychain" : "0600 Secrets File";
+  }
+  var routing = data.aiRouting || {};
+  var prioSel = document.getElementById("aiRoutingPriority");
+  var modelIn = document.getElementById("aiRoutingOpenRouterModel");
+  var zeroChk = document.getElementById("aiRoutingZeroCostOnly");
+  if (prioSel && routing.priority) prioSel.value = routing.priority;
+  if (modelIn && routing.openrouterModel) modelIn.value = routing.openrouterModel;
+  if (zeroChk && routing.zeroCostOnly !== undefined) zeroChk.checked = Boolean(routing.zeroCostOnly);
+
+  var providers = Array.isArray(data.providers) ? data.providers : [];
+  for (var i = 0; i < providers.length; i++) {
+    renderSingleProviderStatus(providers[i]);
+  }
+  updateTopApiStatusDot(providers);
+}
+
+function refreshApiSettingsStatus(silent) {
+  var globalStatus = document.getElementById("apiSettingsGlobalStatus");
+  return fetch("/api/integrations")
+    .then(function(res) {
+      return res.json().then(function(data) {
+        if (!res.ok) throw new Error(extractApiErrorMessage(data, "HTTP " + res.status));
+        return data;
+      });
+    })
+    .then(function(data) {
+      renderIntegrationsStatus(data);
+      return data;
+    })
+    .catch(function(err) {
+      if (!silent && globalStatus) {
+        globalStatus.textContent = "讀取整合設定失敗: " + (err && err.message ? err.message : "請確認後端連線");
+      }
+      return null;
+    });
+}
+
+function openApiSettingsModal() {
+  var modal = document.getElementById("apiSettingsModal");
+  if (!modal) return;
+  modal.style.display = "flex";
+  refreshApiSettingsStatus(false);
+}
+
+function closeApiSettingsModalHandler() {
+  clearApiSettingsPasswordInputs();
+  var modal = document.getElementById("apiSettingsModal");
+  if (modal) modal.style.display = "none";
+}
+
+function handleSaveAiRouting() {
+  var prioSel = document.getElementById("aiRoutingPriority");
+  var modelIn = document.getElementById("aiRoutingOpenRouterModel");
+  var zeroChk = document.getElementById("aiRoutingZeroCostOnly");
+  var msgEl = document.getElementById("aiRoutingStatusMsg");
+  var saveBtn = document.getElementById("saveAiRoutingBtn");
+
+  var body = {
+    priority: prioSel ? prioSel.value : "openrouter_first",
+    openrouterModel: modelIn ? String(modelIn.value || "").trim() : "openrouter/free",
+    zeroCostOnly: zeroChk ? Boolean(zeroChk.checked) : true
+  };
+
+  if (saveBtn) saveBtn.disabled = true;
+  if (msgEl) {
+    msgEl.classList.remove("is-ok", "is-err");
+    msgEl.textContent = "儲存中...";
+  }
+
+  fetch("/api/integrations/ai-routing", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  })
+  .then(function(res) {
+    return res.json().then(function(data) {
+      if (!res.ok) throw new Error(extractApiErrorMessage(data, "HTTP " + res.status));
+      return data;
+    });
+  })
+  .then(function(data) {
+    if (msgEl) {
+      msgEl.classList.add("is-ok");
+      msgEl.textContent = "✓ AI 路由設定已儲存";
+    }
+    if (data && data.aiRouting) {
+      if (modelIn && data.aiRouting.openrouterModel) modelIn.value = data.aiRouting.openrouterModel;
+    }
+  })
+  .catch(function(err) {
+    if (msgEl) {
+      msgEl.classList.add("is-err");
+      msgEl.textContent = "✕ " + (err && err.message ? err.message : "儲存失敗");
+    }
+  })
+  .finally(function() {
+    if (saveBtn) saveBtn.disabled = false;
+  });
+}
+
+function handleProviderIntegrationAction(providerId, action) {
+  if (!providerId || !action) return;
+  var keyEl = document.getElementById("apiKeyInput_" + providerId);
+  var secEl = document.getElementById("apiSecretInput_" + providerId);
+  var uaEl = document.getElementById("apiConfigUa_" + providerId);
+  var btnEl = document.getElementById("api" + (action === "save" ? "Save" : (action === "test" ? "Test" : "Delete")) + "Btn_" + providerId);
+
+  if (action === "save") {
+    var payload = {};
+    if (providerId === "sec_edgar") {
+      var uaVal = uaEl ? String(uaEl.value || "").trim() : "";
+      if (!uaVal) {
+        setProviderFeedback(providerId, "請輸入符合 SEC 規範的 User-Agent（如 AppName email@example.com）", "err");
+        return;
+      }
+      payload = { config: { user_agent: uaVal } };
+    } else {
+      var rawKey = keyEl ? String(keyEl.value || "").trim() : "";
+      var rawSec = secEl ? String(secEl.value || "").trim() : "";
+      if (!rawKey && !rawSec) {
+        setProviderFeedback(providerId, "請先貼上 API Key 再點擊安裝", "err");
+        return;
+      }
+      if (rawKey) payload.apiKey = rawKey;
+      if (rawSec) payload.apiSecret = rawSec;
+    }
+    if (btnEl) btnEl.disabled = true;
+    setProviderFeedback(providerId, "正在寫入 SecretsStore...", null);
+
+    fetch("/api/integrations/" + encodeURIComponent(providerId), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+    .then(function(res) {
+      return res.json().then(function(data) {
+        if (!res.ok) throw new Error(extractApiErrorMessage(data, "HTTP " + res.status));
+        return data;
+      });
+    })
+    .then(function(data) {
+      clearApiSettingsPasswordInputs(providerId);
+      if (data && data.provider) renderSingleProviderStatus(data.provider);
+      setProviderFeedback(providerId, "✓ 已安全安裝並立即清空輸入欄", "ok");
+      refreshApiSettingsStatus(true);
+    })
+    .catch(function(err) {
+      clearApiSettingsPasswordInputs(providerId);
+      setProviderFeedback(providerId, "✕ 安裝失敗: " + (err && err.message ? err.message : "未知錯誤"), "err");
+    })
+    .finally(function() {
+      if (btnEl) btnEl.disabled = false;
+    });
+    return;
+  }
+
+  if (action === "test") {
+    var testPayload = {};
+    if (providerId === "sec_edgar" && uaEl && String(uaEl.value || "").trim()) {
+      testPayload.config = { user_agent: String(uaEl.value).trim() };
+    } else {
+      if (keyEl && String(keyEl.value || "").trim()) testPayload.apiKey = String(keyEl.value).trim();
+      if (secEl && String(secEl.value || "").trim()) testPayload.apiSecret = String(secEl.value).trim();
+    }
+    if (providerId === "openrouter") {
+      var orModelIn = document.getElementById("aiRoutingOpenRouterModel");
+      var zeroChkIn = document.getElementById("aiRoutingZeroCostOnly");
+      if (orModelIn && String(orModelIn.value || "").trim()) testPayload.openrouterModel = String(orModelIn.value).trim();
+      if (zeroChkIn) testPayload.zeroCostOnly = Boolean(zeroChkIn.checked);
+    }
+
+    if (btnEl) btnEl.disabled = true;
+    setProviderFeedback(providerId, "正在發送低成本連線探針...", null);
+
+    fetch("/api/integrations/" + encodeURIComponent(providerId) + "/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(testPayload)
+    })
+    .then(function(res) {
+      return res.json().then(function(data) {
+        if (!res.ok) throw new Error(extractApiErrorMessage(data, "HTTP " + res.status));
+        return data;
+      });
+    })
+    .then(function(data) {
+      var latTxt = data.latencyMs !== undefined && data.latencyMs !== null ? (" (" + data.latencyMs + "ms)") : "";
+      var routeTxt = data.routedModel ? (" • Routed: " + data.routedModel) : "";
+      setProviderFeedback(
+        providerId,
+        (data.ok ? "✓ " : "✕ ") + (data.message || (data.ok ? "連線成功" : "連線失敗")) + routeTxt + latTxt,
+        data.ok ? "ok" : "err"
+      );
+      refreshApiSettingsStatus(true);
+    })
+    .catch(function(err) {
+      setProviderFeedback(providerId, "✕ 測試錯誤: " + (err && err.message ? err.message : "無法連線"), "err");
+    })
+    .finally(function() {
+      if (btnEl) btnEl.disabled = false;
+    });
+    return;
+  }
+
+  if (action === "delete") {
+    clearApiSettingsPasswordInputs(providerId);
+    if (btnEl) btnEl.disabled = true;
+    setProviderFeedback(providerId, "正在移除金鑰...", null);
+
+    fetch("/api/integrations/" + encodeURIComponent(providerId), {
+      method: "DELETE"
+    })
+    .then(function(res) {
+      return res.json().then(function(data) {
+        if (!res.ok) throw new Error(extractApiErrorMessage(data, "HTTP " + res.status));
+        return data;
+      });
+    })
+    .then(function(data) {
+      if (data && data.provider) renderSingleProviderStatus(data.provider);
+      if (providerId === "sec_edgar" && uaEl) uaEl.value = "";
+      setProviderFeedback(providerId, data.removed ? "✓ 已移除本機儲存的金鑰" : "本機未儲存自訂金鑰（若設為環境變數仍會自動退回讀取）", "ok");
+      refreshApiSettingsStatus(true);
+    })
+    .catch(function(err) {
+      setProviderFeedback(providerId, "✕ 移除失敗: " + (err && err.message ? err.message : "未知錯誤"), "err");
+    })
+    .finally(function() {
+      if (btnEl) btnEl.disabled = false;
+    });
+  }
 }
 
 function getFormattedTvSymbol(item) {
@@ -9091,7 +9830,7 @@ function syncIndicatorCheckboxes() {
     chkShowLegend: indicatorConfig.showLegend !== false,
     chkCollapseLegend: Boolean(indicatorConfig.collapseLegend),
     chkShowDrawingToolbar: Boolean(indicatorConfig.showDrawingToolbar),
-    chkShowAnalysisTools: Boolean(indicatorConfig.showAnalysisTools),
+    chkShowAnalysisTools: indicatorConfig.showAnalysisTools !== false,
     chkTvCompareRs: Boolean(indicatorConfig.tvCompareRs)
   };
   for (var cid in checkMap) {
@@ -9351,6 +10090,46 @@ function initEventListeners() {
     };
   }
 
+  // BYOK API Settings & Free Router Event Listeners
+  var apiSettingsBtnEl = document.getElementById("apiSettingsBtn");
+  var apiSettingsModalEl = document.getElementById("apiSettingsModal");
+  var closeApiSettingsModalEl = document.getElementById("closeApiSettingsModal");
+  var closeApiSettingsFooterEl = document.getElementById("closeApiSettingsFooterBtn");
+  var refreshApiSettingsEl = document.getElementById("refreshApiSettingsBtn");
+  var saveAiRoutingEl = document.getElementById("saveAiRoutingBtn");
+  var openApiFromFundEl = document.getElementById("openApiSettingsFromFundBtn");
+  var openApiFromLensEl = document.getElementById("openApiSettingsFromLensBtn");
+
+  if (apiSettingsBtnEl) apiSettingsBtnEl.onclick = openApiSettingsModal;
+  if (closeApiSettingsModalEl) closeApiSettingsModalEl.onclick = closeApiSettingsModalHandler;
+  if (closeApiSettingsFooterEl) closeApiSettingsFooterEl.onclick = closeApiSettingsModalHandler;
+  if (refreshApiSettingsEl) {
+    refreshApiSettingsEl.onclick = function() {
+      refreshApiSettingsStatus(false);
+    };
+  }
+  if (saveAiRoutingEl) saveAiRoutingEl.onclick = handleSaveAiRouting;
+  if (openApiFromFundEl) openApiFromFundEl.onclick = openApiSettingsModal;
+  if (openApiFromLensEl) openApiFromLensEl.onclick = openApiSettingsModal;
+  if (apiSettingsModalEl) {
+    apiSettingsModalEl.onclick = function(e) {
+      if (e.target === apiSettingsModalEl) {
+        closeApiSettingsModalHandler();
+      }
+    };
+  }
+
+  var apiActionBtns = document.querySelectorAll ? document.querySelectorAll(".api-action-btn") : [];
+  if (apiActionBtns && apiActionBtns.forEach) {
+    apiActionBtns.forEach(function(btn) {
+      btn.onclick = function() {
+        var pid = btn.getAttribute("data-provider");
+        var act = btn.getAttribute("data-action");
+        handleProviderIntegrationAction(pid, act);
+      };
+    });
+  }
+
   // Stock Theme Heatmap Event Listeners
   if (heatmapBtn) {
     heatmapBtn.onclick = function() {
@@ -9461,6 +10240,19 @@ function initEventListeners() {
 
   var scAiBtn = document.getElementById("screenerAiBtn");
   if (scAiBtn) scAiBtn.onclick = fetchScreenerAiSummary;
+
+  var scNlParseBtn = document.getElementById("screenerNlParseBtn");
+  if (scNlParseBtn) scNlParseBtn.onclick = runScreenerNlParse;
+
+  var scNlInput = document.getElementById("screenerNlInput");
+  if (scNlInput) {
+    scNlInput.onkeydown = function(e) {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        runScreenerNlParse();
+      }
+    };
+  }
 
   var closeAiBox = document.getElementById("closeScreenerAiBox");
   if (closeAiBox) closeAiBox.onclick = function() {
@@ -9600,6 +10392,7 @@ function initEventListeners() {
       if (pid && pid !== "custom") {
         applyScreenerPreset(pid);
       } else {
+        activeExtraNlCriteria = {};
         activeMinRevGrowth = null;
         pPills.forEach(function(p) { p.classList.remove("active"); });
         pill.classList.add("active");
@@ -9699,6 +10492,7 @@ function initEventListeners() {
       if (indicatorModal) indicatorModal.style.display = "none";
       if (fundamentalsModal) fundamentalsModal.style.display = "none";
       if (aiLensModal) aiLensModal.style.display = "none";
+      closeApiSettingsModalHandler();
       closeScreenerModal();
       if (typeof closeChatModal === "function") closeChatModal();
       closeHeatmapModalHandler();
@@ -9728,10 +10522,12 @@ function initEventListeners() {
       var avwapModalEl = document.getElementById("avwapSettingsModal");
       var heatmapModalEl = document.getElementById("heatmapModal");
       var rrEditModalEl = document.getElementById("rrEditModal");
+      var apiModalEl = document.getElementById("apiSettingsModal");
       var modalOpen = (searchModal && searchModal.style.display !== "none" && searchModal.style.display !== "") ||
                       (indicatorModal && indicatorModal.style.display !== "none" && indicatorModal.style.display !== "") ||
                       (fundamentalsModal && fundamentalsModal.style.display !== "none" && fundamentalsModal.style.display !== "") ||
                       (aiLensModal && aiLensModal.style.display !== "none" && aiLensModal.style.display !== "") ||
+                      (apiModalEl && apiModalEl.style.display !== "none" && apiModalEl.style.display !== "") ||
                       (screenerModal && screenerModal.style.display !== "none" && screenerModal.style.display !== "") ||
                       (avwapModalEl && avwapModalEl.style.display !== "none" && avwapModalEl.style.display !== "") ||
                       (heatmapModalEl && heatmapModalEl.style.display !== "none" && heatmapModalEl.style.display !== "") ||
@@ -11127,6 +11923,18 @@ if (typeof window !== "undefined") {
   window.readStoredJson = readStoredJson;
   window.setPriceScaleMode = setPriceScaleMode;
   window.setAutoScale = setAutoScale;
+  window.openApiSettingsModal = openApiSettingsModal;
+  window.closeApiSettingsModalHandler = closeApiSettingsModalHandler;
+  window.refreshApiSettingsStatus = refreshApiSettingsStatus;
+  window.runScreenerNlParse = runScreenerNlParse;
+  window.renderSymbolFreeIntel = renderSymbolFreeIntel;
+}
+if (typeof globalThis !== "undefined") {
+  globalThis.openApiSettingsModal = openApiSettingsModal;
+  globalThis.closeApiSettingsModalHandler = closeApiSettingsModalHandler;
+  globalThis.refreshApiSettingsStatus = refreshApiSettingsStatus;
+  globalThis.runScreenerNlParse = runScreenerNlParse;
+  globalThis.renderSymbolFreeIntel = renderSymbolFreeIntel;
 }
 
 function bootstrap() {
@@ -11237,6 +12045,7 @@ function bootstrap() {
 
   whenBackendReady(function() {
     syncPreferencesFromBackend();
+    refreshApiSettingsStatus(true);
 
     fetch("/api/symbols")
       .then(function(res) {
