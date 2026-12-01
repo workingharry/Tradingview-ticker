@@ -287,6 +287,7 @@ class SafariWebKitDriver:
                 extra_w = max(0, 1440 - dims["iw"])
                 if extra_h or extra_w:
                     self._wd("POST", f"/session/{self.session_id}/window/rect", {"x": 0, "y": 0, "width": 1440 + extra_w, "height": 900 + extra_h})
+            subprocess.run(["osascript", "-e", 'tell application "Safari" to activate'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return self
         except Exception:
             self.__exit__(None, None, None)
@@ -304,14 +305,19 @@ class SafariWebKitDriver:
             "  .then(function(val) { __done({ ok: true, value: val }); })\n"
             "  .catch(function(err) { __done({ ok: false, error: String(err && err.stack ? err.stack : err) }); });"
         )
-        res = self._wd("POST", f"/session/{self.session_id}/execute/async", {"script": wrapped, "args": []})
+        res = self._wd("POST", f"/session/{self.session_id}/execute/async", {"script": wrapped, "args": []}, timeout=45)
         val = res.get("value")
         if isinstance(val, dict) and not val.get("ok"):
             raise RuntimeError(f"Safari JS error: {val.get('error')}")
         return val.get("value") if isinstance(val, dict) else val
 
-    def _actions(self, actions_payload):
-        self._wd("POST", f"/session/{self.session_id}/actions", {"actions": actions_payload})
+    def _actions(self, actions_payload, release=True):
+        self._wd("POST", f"/session/{self.session_id}/actions", {"actions": actions_payload}, timeout=30)
+        if release:
+            try:
+                self._wd("DELETE", f"/session/{self.session_id}/actions", timeout=15)
+            except Exception:
+                pass
         time.sleep(0.12)
 
     def move(self, x: float, y: float):
@@ -320,7 +326,8 @@ class SafariWebKitDriver:
             "id": "mouse",
             "parameters": {"pointerType": "mouse"},
             "actions": [
-                {"type": "pointerMove", "duration": 20, "x": int(round(x)), "y": int(round(y)), "origin": "viewport"},
+                {"type": "pointerMove", "duration": 0, "x": int(round(x)), "y": int(round(y)), "origin": "viewport"},
+                {"type": "pause", "duration": 20},
             ],
         }])
 
@@ -330,8 +337,10 @@ class SafariWebKitDriver:
             "id": "mouse",
             "parameters": {"pointerType": "mouse"},
             "actions": [
-                {"type": "pointerMove", "duration": 20, "x": int(round(x)), "y": int(round(y)), "origin": "viewport"},
+                {"type": "pointerMove", "duration": 0, "x": int(round(x)), "y": int(round(y)), "origin": "viewport"},
+                {"type": "pause", "duration": 20},
                 {"type": "pointerDown", "button": 0},
+                {"type": "pause", "duration": 20},
                 {"type": "pointerUp", "button": 0},
             ],
         }])
@@ -342,10 +351,12 @@ class SafariWebKitDriver:
             "id": "mouse",
             "parameters": {"pointerType": "mouse"},
             "actions": [
-                {"type": "pointerMove", "duration": 20, "x": int(round(x1)), "y": int(round(y1)), "origin": "viewport"},
+                {"type": "pointerMove", "duration": 0, "x": int(round(x1)), "y": int(round(y1)), "origin": "viewport"},
+                {"type": "pause", "duration": 20},
                 {"type": "pointerDown", "button": 0},
-                {"type": "pointerMove", "duration": 40, "x": int(round((x1 + x2) / 2)), "y": int(round((y1 + y2) / 2)), "origin": "viewport"},
-                {"type": "pointerMove", "duration": 40, "x": int(round(x2)), "y": int(round(y2)), "origin": "viewport"},
+                {"type": "pointerMove", "duration": 30, "x": int(round((x1 + x2) / 2)), "y": int(round((y1 + y2) / 2)), "origin": "viewport"},
+                {"type": "pointerMove", "duration": 30, "x": int(round(x2)), "y": int(round(y2)), "origin": "viewport"},
+                {"type": "pause", "duration": 20},
                 {"type": "pointerUp", "button": 0},
             ],
         }])
@@ -356,6 +367,7 @@ class SafariWebKitDriver:
             "id": "keyboard",
             "actions": [
                 {"type": "keyDown", "value": "\uE00C"},
+                {"type": "pause", "duration": 20},
                 {"type": "keyUp", "value": "\uE00C"},
             ],
         }])
@@ -363,9 +375,9 @@ class SafariWebKitDriver:
     def __exit__(self, exc_type, exc, tb):
         if self.session_id:
             try:
-                self._wd("DELETE", f"/session/{self.session_id}")
+                self._wd("DELETE", f"/session/{self.session_id}", timeout=10)
             except Exception:
-                pass
+                subprocess.run(["pkill", "-f", "Safari.*--automation"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if self.proc:
             try:
                 os.killpg(os.getpgid(self.proc.pid), 15)
