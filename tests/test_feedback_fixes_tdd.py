@@ -151,8 +151,9 @@ class TestFeedbackFixesTDD(unittest.TestCase):
         self.assertIn("closeBtnY", self.js)
         self.assertIn("isDraggingHandle", self.js)
 
-        # Forward anchor to avoid candlestick occlusion and body dragging with offset preservation
-        self.assertIn("left = Math.max(10, xCenter)", self.js)
+        # Forward anchor to avoid candlestick occlusion and allow offscreen-left scrolling without clamping to x=10
+        self.assertIn("var left = xCenter;", self.js)
+        self.assertIn("var right = Math.min(drawingCanvas.width - 4, left + boxWidth);", self.js)
         self.assertIn('handle: "body"', self.js)
         self.assertIn("origAnchorX + (x -", self.js)
         self.assertIn(".cursor-move", self.css)
