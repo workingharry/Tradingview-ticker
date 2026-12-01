@@ -1,7 +1,7 @@
 # Manual QA Checklist — Momentum Swing Terminal `v1.1.0-beta.1`
 
 > 對應發行版本：`1.1.0`（`com.harryng.momentum-terminal`）  
-> 對應發行基準：`BUILD_SHA = fefb407`（含 `87249f0` R:R 編輯與自動切回 Cursor 修正、繪圖 Fix 1–5 與 Chrome/WebKit E2E 回歸測試）  
+> 對應發行基準：`BUILD_SHA = 162b30f`（含跨週期座標內插／RS 範圍保護修正、`87249f0` R:R 編輯與自動切回 Cursor 修正、繪圖 Fix 1–5 與 Chrome/WebKit E2E 回歸測試）  
 > 安裝位置：`/Applications/Momentum Swing Terminal.app`  
 > 舊版保留：`/Applications/TradingView Terminal.app`（保留作為隨時退回對照）
 

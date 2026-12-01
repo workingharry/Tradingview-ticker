@@ -30,7 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Clear stale `.cursor-pointer` / `.cursor-move` / `.cursor-ns-resize` hover classes immediately when switching to non-cursor drawing tools so `crosshair` remains active.
   - Two-stage `Escape` key handling: first `Esc` cancels any in-progress drawing (`drawingInProgress`) while preserving the active drawing tool; second `Esc` closes modals and resets to `cursor` (with `closeChatModal` guard).
   - Clamp rendered `R:R` box `boxRight` and hit-test bounds within the drawing canvas width without mutating stored prices or timestamps.
-  - Support drawing and rendering in the right whitespace area via cycle-projected absolute timestamps (`lastTime + extraBars * tfSec`) and mid-range bar interpolation across timeframe switches (`1D` / `1W` / `1h`) and new incoming bars.
+  - Support drawing and rendering in the right whitespace area via cycle-projected absolute timestamps (`lastTime + extraBars * tfSec`) and integer-index linear interpolation across timeframe switches (`1D` / `1W` / `1h`), avoiding Lightweight Charts `logicalToCoordinate` zero-returns, offscreen-left R:R clamping (`x=10`), and RS pane range feedback overwrite on `1h → 1D`.
   - Support drag-to-draw (`>= 6px`) for `trendline` and `ruler` while preserving two-click drawing (`< 6px`) and cursor panning / R:R box dragging.
 - **Toolbar Button Wrapping & Clipping (`static/style.css`)**: Added `nowrap` / `flex-shrink: 0` on toolbar buttons, ellipsis truncation on the omnibox button, and horizontal scroll overflow for `.chart-controls`.
 
