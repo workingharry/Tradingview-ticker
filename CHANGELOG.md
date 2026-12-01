@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **CI Determinism & Python 3.12 Compatibility**: Mocked unmocked external network calls in offline suites, gated external skill test (`test_gemini_api_copilot.py`) cleanly with `pytest.importorskip("gemini_query")`, and resolved Python 3.12 `asyncio.Queue` / sleep spin hazards.
 - **Drawing Engine Coexistence, Whitespace & Ergonomics (`static/app.js`)**:
   - Only hit-test Risk/Reward (`R:R`) box controls when in `cursor` mode so non-cursor tools can draw inside R:R boxes without deleting or dragging them.
+  - Auto-revert back to `cursor` immediately after placing a new `R:R` box (matching TradingView behavior), and allow clicking/dragging/double-clicking an existing `R:R` box's handles or body in `risk-reward` mode to edit it without spawning a duplicate or deleting via `✕`.
   - Clear stale `.cursor-pointer` / `.cursor-move` / `.cursor-ns-resize` hover classes immediately when switching to non-cursor drawing tools so `crosshair` remains active.
   - Two-stage `Escape` key handling: first `Esc` cancels any in-progress drawing (`drawingInProgress`) while preserving the active drawing tool; second `Esc` closes modals and resets to `cursor` (with `closeChatModal` guard).
   - Clamp rendered `R:R` box `boxRight` and hit-test bounds within the drawing canvas width without mutating stored prices or timestamps.

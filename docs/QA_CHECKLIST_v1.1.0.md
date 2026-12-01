@@ -1,7 +1,7 @@
 # Manual QA Checklist — Momentum Swing Terminal `v1.1.0-beta.1`
 
 > 對應發行版本：`1.1.0`（`com.harryng.momentum-terminal`）  
-> 對應發行基準：`BUILD_SHA = 97b98a2`（含繪圖 Fix 1–5 與 Chrome/WebKit E2E 回歸測試）  
+> 對應發行基準：`BUILD_SHA = fefb407`（含 `87249f0` R:R 編輯與自動切回 Cursor 修正、繪圖 Fix 1–5 與 Chrome/WebKit E2E 回歸測試）  
 > 安裝位置：`/Applications/Momentum Swing Terminal.app`  
 > 舊版保留：`/Applications/TradingView Terminal.app`（保留作為隨時退回對照）
 
@@ -26,11 +26,13 @@
   3. 檢查上方／計算機的 **`$ Risk`** 預設風險金額欄位。
   4. 開啟 **選股器（Screener）**，檢查頂部「自訂策略 Preset」列。
   5. 從 **`ƒx 指標 (Indicators)`** 開啟「顯示左側繪圖工具欄」，在 K 棒區與右側留白區放置一個 R:R 框：
+     - 放置一個 R:R 框後確認工具是否自動切回 `cursor`；再重新點選 `R:R` 工具並拖曳既有框的控制點／本體或點擊該框 `✕`，確認是編輯該既有框而不是新增重複框或刪框，點擊框外空白處才建立第 2 個 R:R 框。
      - 分別切換趨勢線 / 水平線 / 測量尺，在 R:R 框內進行**點兩下畫線**與**按住拖曳（≥ 6px）畫線**，並確認非 `cursor` 模式下直接點擊 R:R 框 `✕` 不會刪除框且游標維持十字準心（`crosshair`）。
      - 在畫線進行中（已有起點預覽）按第一次 `Esc`，檢查是否僅取消當前線段並保留所選工具；無進行中線段時按第二次 `Esc` 是否退回 `cursor`。
 - **預期結果**：
   - 2 檔股票的既有繪圖、趨勢線與 R:R 框皆完整存在，切換週期（`1D` → `1W` → `1h` → `1D`）後位置合理且不消失。
   - 價位線仍在正確價位上、`$ Risk` 數值與舊版最後設定一致、自訂選股 preset 皆完整保留。
+  - 放置 R:R 框後自動切回 `cursor`；於 `risk-reward` 模式下點擊／拖曳既有框可編輯本體與控制點且不重複新增。
   - K 棒區與右側留白區的 R:R 框內皆可順利以點兩下或拖曳畫出趨勢線 / 水平線 / 尺；非 `cursor` 模式點擊 `✕` 不會刪框；兩段式 `Esc` 行為正確。
 - **檢查**：`[ ] 通過`
 
