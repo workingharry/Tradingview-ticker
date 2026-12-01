@@ -5,6 +5,7 @@ import contextvars
 import json
 import math
 import os
+import sys
 import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -24,6 +25,14 @@ from api.config import (
     normalize_timeframe,
 )
 from api.deps import YahooSessionManager
+from engine.ai_router import (
+    AiGenerationResult,
+    DEFAULT_OPENROUTER_MODEL,
+    InvalidModelPolicyError,
+    VALID_AI_PRIORITIES,
+    route_ai_generation,
+)
+from engine.secrets_store import get_secrets_store
 
 router = APIRouter()
 
@@ -33,7 +42,7 @@ async def call_gemini_generate_with_model(
     max_tokens: int = 800
 ) -> Tuple[Optional[str], Optional[str]]:
     """Calls Gemini API with automatic model waterfall, returning (text, model_name)."""
-    gemini_key = os.environ.get("GEMINI_API_KEY")
+    gemini_key = get_secrets_store().get_secret("gemini")
     if not gemini_key:
         return None, None
     shared = deps.get_shared_client()
@@ -104,6 +113,91 @@ async def _generate_with_model_tracking(
     if isinstance(text, str) and text.strip():
         return text.strip(), holder.get("model")
     return None, None
+
+
+def _is_test_runtime() -> bool:
+    return bool(
+        "pytest" in sys.modules
+        or "unittest" in sys.modules
+        or os.environ.get("PYTEST_CURRENT_TEST")
+    )
+
+
+def _resolve_ai_routing_options(storage: Any = None) -> Tuple[str, str, bool]:
+    """Resolves (priority, openrouter_model, zero_cost_only) from preferences & SecretsStore."""
+    routing: Dict[str, Any] = {}
+    if storage is not None:
+        try:
+            prefs = storage.get_preferences()
+            if isinstance(prefs, dict) and isinstance(prefs.get("ai_routing"), dict):
+                routing = prefs["ai_routing"]
+        except Exception as err:
+            logger.debug("Unable to read ai_routing preference: %s", err)
+
+    openrouter_model = str(
+        routing.get("openrouterModel")
+        or routing.get("openrouter_model")
+        or DEFAULT_OPENROUTER_MODEL
+    ).strip() or DEFAULT_OPENROUTER_MODEL
+    zero_cost_only = bool(routing.get("zeroCostOnly", routing.get("zero_cost_only", True)))
+
+    pref_priority = str(routing.get("priority") or "").strip().lower()
+    if pref_priority in VALID_AI_PRIORITIES:
+        return pref_priority, openrouter_model, zero_cost_only
+
+    try:
+        or_status = get_secrets_store().get_provider_status("openrouter")
+    except Exception:
+        or_status = {}
+
+    # In test runners without explicit BYOK credentials or routing preferences, preserve
+    # Gemini-only behavior so ambient developer shell env vars never hit live OpenRouter.
+    if _is_test_runtime() and or_status.get("source") not in ("keychain", "file"):
+        return "gemini_only", openrouter_model, zero_cost_only
+
+    return "openrouter_first", openrouter_model, zero_cost_only
+
+
+async def _generate_via_router(
+    prompt: str,
+    *,
+    temperature: float = 0.4,
+    max_tokens: int = 2500,
+    structured_json: bool = False,
+    storage: Any = None,
+) -> AiGenerationResult:
+    """Routes AI generation cleanly via engine.ai_router with injected Gemini fallback."""
+    priority, openrouter_model, zero_cost_only = _resolve_ai_routing_options(storage)
+    try:
+        return await route_ai_generation(
+            prompt,
+            structured_json=structured_json,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            gemini_fn=_generate_with_model_tracking,
+            priority=priority,
+            openrouter_model=openrouter_model,
+            zero_cost_only=zero_cost_only,
+        )
+    except InvalidModelPolicyError as policy_err:
+        logger.warning("Invalid AI model policy configured (%s), falling back to Gemini", policy_err)
+        gem_text, gem_model = await _generate_with_model_tracking(
+            prompt, temperature=temperature, max_tokens=max_tokens
+        )
+        if gem_text:
+            return AiGenerationResult(
+                text=gem_text,
+                model_used=gem_model,
+                routed_via="gemini",
+                provider="gemini",
+            )
+        return AiGenerationResult(
+            text=None,
+            model_used=None,
+            routed_via="rule_based",
+            provider="rule_based",
+            error=policy_err.code,
+        )
 
 
 @router.get("/api/fundamentals")
@@ -283,12 +377,11 @@ async def get_fundamentals(symbol: str = Query(...), refresh: bool = Query(defau
 
     ai_summary = ""
     model_name: Optional[str] = None
-    source = "gemini"
-    gemini_key = os.environ.get("GEMINI_API_KEY")
+    source = "rule_based"
+    routed_model: Optional[str] = None
 
-    if gemini_key:
-        try:
-            prompt = f"""請以資深美股動能/CANSLIM投資分析師角色，分析以下標的之基本面與技術位階動能：
+    try:
+        prompt = f"""請以資深美股動能/CANSLIM投資分析師角色，分析以下標的之基本面與技術位階動能：
 標的：{clean_sym} ({metrics.get('company_name', ticker)})
 現價：{metrics.get('current_price', 'N/A')}
 52週高點：{metrics.get('fifty_two_week_high', 'N/A')}
@@ -304,16 +397,26 @@ async def get_fundamentals(symbol: str = Query(...), refresh: bool = Query(defau
 2. 【近期營收與獲利動能 (CANSLIM 標準)】
 3. 【機構籌碼與技術位階綜合評析】
 4. 【關鍵潛在風險與下檔支撐提示】"""
-            gen_text, actual_model = await _generate_with_model_tracking(prompt, temperature=0.4, max_tokens=800)
-            if gen_text:
-                ai_summary = gen_text
-                model_name = actual_model
-        except Exception as gemini_err:
-            logger.debug("Gemini API call failed, generating fallback summary: %s", gemini_err)
+        router_res = await _generate_via_router(
+            prompt,
+            temperature=0.4,
+            max_tokens=2500,
+            structured_json=False,
+            storage=storage,
+        )
+        if router_res.text:
+            ai_summary = router_res.text
+            model_name = router_res.model_used
+            source = router_res.provider
+            if router_res.routed_via == "openrouter":
+                routed_model = router_res.model_used
+    except Exception as ai_err:
+        logger.debug("AI fundamentals call failed, generating fallback summary: %s", ai_err)
 
     if not ai_summary:
         model_name = None
         source = "rule_based"
+        routed_model = None
         h_diff = f"{metrics.get('pct_from_high', 'N/A')}%"
         pe_val = metrics.get('pe_ratio', 'N/A')
         rev_val = metrics.get('revenue_yoy', 'N/A')
@@ -338,6 +441,8 @@ async def get_fundamentals(symbol: str = Query(...), refresh: bool = Query(defau
         "ai_summary": ai_summary,
         "model_used": model_name,
         "model": model_name,
+        "routed_model": routed_model,
+        "provider": source,
         "source": source,
         "updated_at": int(time.time())
     }
@@ -696,13 +801,12 @@ async def ai_lens_endpoint(
 
     decision = None
     model_name: Optional[str] = None
-    source = "gemini"
-    gemini_key = os.environ.get("GEMINI_API_KEY")
+    routed_model: Optional[str] = None
+    source = "rule_based"
 
-    if gemini_key:
-        try:
-            quant = lens_payload["quant_metrics"]
-            prompt = f"""你是一名專精於美股成長股、CANSLIM 與第二階段動能策略的資深量化交易系統架構師 (AI Agent Lens)。
+    try:
+        quant = lens_payload["quant_metrics"]
+        prompt = f"""你是一名專精於美股成長股、CANSLIM 與第二階段動能策略的資深量化交易系統架構師 (AI Agent Lens)。
 請依據以下給定的【非重繪結構化量化快照數據 (AI Agent Lens v1)】，產出嚴格 JSON 格式之決策報告。
 
 【標的量化快照 (基於已收盤確認K線)】：
@@ -730,20 +834,30 @@ SMA 50：{quant.get('sma50')} | SMA 200：{quant.get('sma200')}
   "fundamental_diagnosis": "基本面與動能綜合診斷（繁體中文）",
   "human_decision_note": "交易員執行指南（進出場與風控指引，繁體中文）"
 }}"""
-            gen_res, actual_model = await _generate_with_model_tracking(prompt, temperature=0.2, max_tokens=800)
-            if gen_res:
-                clean_text = gen_res.strip().replace("```json", "").replace("```", "").strip()
-                parsed = json.loads(clean_text)
-                if isinstance(parsed, dict) and "bias" in parsed and "confidence" in parsed:
-                    decision = parsed
-                    model_name = actual_model
-                    decision["source"] = "gemini"
-        except Exception as gemini_err:
-            logger.debug("Gemini AI Lens call failed, falling back to deterministic engine: %s", gemini_err)
+        router_res = await _generate_via_router(
+            prompt,
+            temperature=0.2,
+            max_tokens=2000,
+            structured_json=True,
+            storage=storage,
+        )
+        if router_res.text:
+            clean_text = router_res.text.strip().replace("```json", "").replace("```", "").strip()
+            parsed = json.loads(clean_text)
+            if isinstance(parsed, dict) and "bias" in parsed and "confidence" in parsed:
+                decision = parsed
+                model_name = router_res.model_used
+                source = router_res.provider
+                if router_res.routed_via == "openrouter":
+                    routed_model = router_res.model_used
+                decision["source"] = source
+    except Exception as ai_err:
+        logger.debug("AI Lens call failed, falling back to deterministic engine: %s", ai_err)
 
     if not decision:
         decision = generate_deterministic_ai_lens_decision(lens_payload)
         model_name = None
+        routed_model = None
         source = "rule_based"
 
     confirmed_time = (lens_payload.get("confirmed_bar") or {}).get("time") or now_ts
@@ -764,6 +878,8 @@ SMA 50：{quant.get('sma50')} | SMA 200：{quant.get('sma200')}
         "symbol": clean_sym,
         "timeframe": clean_tf,
         "model": model_name,
+        "routed_model": routed_model,
+        "provider": source,
         "source": source,
         "report": {
             "symbol": clean_sym,
@@ -772,6 +888,8 @@ SMA 50：{quant.get('sma50')} | SMA 200：{quant.get('sma200')}
             "lens": lens_payload,
             "decision": decision,
             "model_used": model_name,
+            "routed_model": routed_model,
+            "provider": source,
             "source": source,
             "updated_at": now_ts,
         }
@@ -831,11 +949,21 @@ async def chat_endpoint(payload: Optional[Dict[str, Any]] = Body(default=None)):
 
     full_prompt = f"{system_prompt}\n\n【交易員提問】：\n{user_msg}"
 
-    reply, used_model = await _generate_with_model_tracking(full_prompt, temperature=0.5, max_tokens=1000)
-    source = "gemini" if reply else "rule_based"
+    router_res = await _generate_via_router(
+        full_prompt,
+        temperature=0.5,
+        max_tokens=2500,
+        structured_json=False,
+        storage=storage,
+    )
+    reply = router_res.text
+    used_model = router_res.model_used
+    source = router_res.provider if reply else "rule_based"
+    routed_model = router_res.model_used if (reply and router_res.routed_via == "openrouter") else None
 
     if not reply:
         used_model = None
+        routed_model = None
         # Robust dynamic technical & fundamental fallback
         swing_high = high_price
         swing_low = low_price
@@ -873,5 +1001,7 @@ async def chat_endpoint(payload: Optional[Dict[str, Any]] = Body(default=None)):
         "timeframe": clean_tf,
         "timestamp": int(time.time()),
         "model": used_model,
+        "routed_model": routed_model,
+        "provider": source,
         "source": source
     }
