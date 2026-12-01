@@ -50,9 +50,9 @@
 | 13 | WebSocket Lifecycle & Backoff (`L6550–L6796`) | `/ws/live` reconnect loop, desktop token attachment, status badge | `api/client.ts` (`LiveFeed`, `getBackendConfig`, `apiFetch`) | **Migrated** (`frontend/src/api/client.ts` cleanly supports Tauri desktop token & reconnection) |
 | 14 | Event Listeners & Bootstrapping (`L6797–L7571`) | Preferences persistence (`/api/preferences`), AI Agent Lens modal, Gemini Chat drawer, shortcuts, i18n | `main.ts` (`initTerminal`, keyboard shortcuts) | **Mostly Not Migrated** (no AI Lens, Chat, Preferences UI, i18n) |
 | 15 | Institutional Stock Screener (`L7572–L8657`) | Preset/custom criteria filters, `/api/screener/scan`, `/api/screener/ai-summary`, RS/CANSLIM table & exports | — | **Not Migrated** |
-| 16 | Stock Theme Heatmap (`L8658–L9656`) | `/api/heatmap` treemap/tile layout, theme/universe switcher, advance/decline breadth | — | **Not Migrated** |
+| 16 | Stock Theme Heatmap (`L8658–L9656`) | `/api/heatmap` treemap/tile layout, theme/universe switcher, advance/decline breadth | `utils/heatmapColor.ts` (`getHeatmapColor`) | **Partial** (only the pure tile-coloring function is migrated; `openHeatmapModal`/`fetchHeatmapData`/`renderHeatmap` DOM+fetch+canvas controllers are NOT migrated — they need the live app shell for visual verification) |
 | 17 | Drawing Toolbar & Canvas (`L9657–L10735`) | Left vertical toolbar, trendlines, fib, text, R:R tool, `/api/drawings` sync | `DrawingSyncEngine.ts` + `RiskRewardPrimitive.ts` | **Partial** (persistence engine migrated, full drawing tool palette not migrated) |
-| 18 | Anchored VWAP Settings Modal (`L10736–L11107`) | Multi-anchor AVWAP calculation, custom anchor picker, modal settings | — | **Not Migrated** |
+| 18 | Anchored VWAP Settings Modal (`L10736–L11107`) | Multi-anchor AVWAP calculation, custom anchor picker, modal settings | `utils/avwapConfig.ts` (`DEFAULT_AVWAP_CONFIG`, `mergeAvwapConfig`, `loadAvwapConfig`, `saveAvwapConfig`, `buildManualAnchor`) | **Partial** (only the config defaults/merge/persistence data layer is migrated; the settings modal DOM controller — `openAvwapSettingsModal`/`closeAvwapSettingsModal`/`applyAvwapSettingsFromModal`/`switchAvwapTab`/`parseAndApplyPineScript` — and the AVWAP calculation/HUD rendering — `calcAndRenderAvwap`/`updateAvwapHudAndLegend` — are NOT migrated, same reason as Heatmap above) |
 
 ---
 
