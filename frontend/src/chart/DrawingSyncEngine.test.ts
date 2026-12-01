@@ -237,4 +237,37 @@ describe('DrawingSyncEngine', () => {
 
     expect(engine.getRevision('rr_1')).toBe(5);
   });
+
+  it('updates all active RiskReward primitives when risk settings or ADR20 change and emits active snapshot', async () => {
+    const snapshots: any[] = [];
+    const engine = new DrawingSyncEngine({
+      getSeries: () => mockSeries,
+      debounceMs: 20,
+      apiSaveFn,
+      apiDeleteFn,
+      apiClearFn,
+      apiFetchFn,
+      onActiveChange: (snap) => snapshots.push(snap)
+    });
+
+    await engine.loadDrawings('NVDA');
+    engine.addRiskReward(sampleState);
+
+    expect(snapshots.length).toBeGreaterThanOrEqual(1);
+    expect(snapshots[snapshots.length - 1]?.metrics.shares).toBe(200);
+
+    engine.updateAllRiskSettings({
+      accountSize: 50000,
+      riskPercent: 0.5,
+      maxAllocationPercent: 25,
+      adr20Percent: 2.5
+    });
+
+    const latest = engine.getLatestSnapshot();
+    expect(latest).not.toBeNull();
+    expect(latest!.state.accountSize).toBe(50000);
+    expect(latest!.state.adr20Percent).toBe(2.5);
+    expect(latest!.metrics.shares).toBe(50); // $250 risk / $5 per share
+    expect(snapshots[snapshots.length - 1]?.metrics.shares).toBe(50);
+  });
 });

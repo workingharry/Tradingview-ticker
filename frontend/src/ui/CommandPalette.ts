@@ -250,6 +250,14 @@ export class CommandPalette {
     });
 
     items.push({
+      id: 'action_toggle_sizer',
+      title: 'Toggle Position Sizer & Order Ticket HUD',
+      subtitle: 'Show or hide account risk settings and copyable ticket',
+      category: 'Action',
+      onSelect: () => this.onAction('toggle_sizer')
+    });
+
+    items.push({
       id: 'action_clear_drawings',
       title: 'Clear All Drawings on Current Symbol',
       subtitle: 'Remove all saved lines and risk/reward boxes for current ticker',

@@ -40,6 +40,7 @@ interface LayoutCoords {
 
 export interface RiskRewardCallbacks {
   onChange?: (state: RiskRewardState, metrics: PositionSizerMetrics) => void;
+  onPreview?: (state: RiskRewardState, metrics: PositionSizerMetrics) => void;
   onRemove?: (id: string) => void;
 }
 
@@ -73,6 +74,10 @@ export class RiskRewardPrimitive implements ISeriesPrimitive<Time> {
 
   public getState(): RiskRewardState {
     return { ...this._state };
+  }
+
+  public getMetrics(): PositionSizerMetrics {
+    return { ...this._metrics };
   }
 
   public attached(param: SeriesAttachedParameter<Time>): void {
@@ -277,6 +282,7 @@ export class RiskRewardPrimitive implements ISeriesPrimitive<Time> {
     this._metrics = calculatePositionMetrics(this._state);
     this.updateAllViews();
     this._requestUpdate?.();
+    this._callbacks.onPreview?.({ ...this._state }, this._metrics);
   };
 
   private _onPointerUp = (): void => {

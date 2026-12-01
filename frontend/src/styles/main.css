@@ -329,3 +329,250 @@ html, body, #app {
   margin-right: 4px;
   color: #cbd5e1;
 }
+
+.hidden {
+  display: none !important;
+}
+
+.action-btn.active {
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+}
+
+.adr-badge {
+  color: var(--accent-cyan);
+  border: 1px solid #1e293b;
+  background-color: #0b0e14;
+}
+
+/* Floating Position Sizer & Order Ticket HUD */
+.risk-hud-panel {
+  position: absolute;
+  top: 12px;
+  right: 76px;
+  width: 310px;
+  z-index: 20;
+  background: rgba(19, 23, 34, 0.94);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.risk-hud-panel.collapsed {
+  display: none;
+}
+
+.risk-hud-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.risk-hud-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.risk-hud-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: 0.02em;
+}
+
+.risk-hud-adr-badge {
+  font-size: 10px;
+  font-family: monospace;
+  color: var(--accent-cyan);
+  background: #0b0e14;
+  border: 1px solid var(--border-color);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.risk-hud-close {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.risk-hud-close:hover {
+  color: var(--text-primary);
+}
+
+.risk-hud-inputs {
+  display: grid;
+  grid-template-columns: 1.2fr 0.9fr 1fr;
+  gap: 6px;
+}
+
+.risk-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.risk-field span {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.risk-field input {
+  width: 100%;
+  background: #0b0e14;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: monospace;
+  padding: 4px 6px;
+  outline: none;
+}
+
+.risk-field input:focus {
+  border-color: var(--accent-cyan);
+}
+
+.risk-hud-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 8px;
+  background: #0b0e14;
+  border: 1px dashed var(--border-color);
+  border-radius: 6px;
+}
+
+.risk-hud-empty-text {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.risk-hud-ticket {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #0b0e14;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+
+.risk-ticket-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.risk-ticket-id {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.risk-side-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-family: monospace;
+}
+
+.risk-side-pill.long {
+  background: rgba(34, 197, 94, 0.18);
+  color: var(--color-up);
+}
+
+.risk-side-pill.short {
+  background: rgba(239, 68, 68, 0.18);
+  color: var(--color-down);
+}
+
+.risk-ticket-symbol {
+  font-size: 12px;
+  font-weight: 700;
+  font-family: monospace;
+}
+
+.risk-rr-badge {
+  font-size: 11px;
+  font-weight: 700;
+  font-family: monospace;
+  color: var(--accent-cyan);
+}
+
+.risk-ticket-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+
+.risk-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.risk-stat-label {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.risk-stat-val {
+  font-size: 11px;
+  font-family: monospace;
+  color: var(--text-primary);
+}
+
+.risk-stat-val.highlight {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent-cyan);
+}
+
+.risk-ticket-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.risk-adr-status {
+  font-size: 10px;
+  font-family: monospace;
+  color: var(--text-muted);
+}
+
+.risk-adr-status.ok {
+  color: var(--color-up);
+}
+
+.risk-adr-status.tight {
+  color: #facc15;
+}
+
+.risk-adr-status.wide {
+  color: #f87171;
+}
+
+.risk-copy-btn {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+.risk-copy-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

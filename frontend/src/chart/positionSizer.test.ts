@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { calculatePositionMetrics } from './positionSizer';
+import {
+  calculatePositionMetrics,
+  calculateAdr20Percent,
+  sanitizeRiskSettings,
+  loadRiskSettings,
+  saveRiskSettings,
+  formatOrderTicket,
+  DEFAULT_RISK_SETTINGS
+} from './positionSizer';
 
 describe('positionSizer', () => {
   it('calculates standard long trade metrics correctly', () => {
@@ -211,5 +219,94 @@ describe('positionSizer', () => {
     expect(res.shares).toBe(0);
     expect(res.actualRiskDollars).toBe(0);
     expect(res.reason).toBe('zero_shares_insufficient_budget');
+  });
+
+  describe('calculateAdr20Percent', () => {
+    it('computes mean (high - low) / low * 100 over last 20 valid bars', () => {
+      // 25 bars: first 5 have huge 50% range, last 20 have exact 4.00% range (low=100, high=104)
+      const bars = [
+        ...Array.from({ length: 5 }, () => ({ high: 150, low: 100 })),
+        ...Array.from({ length: 20 }, () => ({ high: 104, low: 100 }))
+      ];
+      expect(calculateAdr20Percent(bars)).toBe(4.0);
+    });
+
+    it('uses available bars when fewer than 20 exist and skips malformed bars', () => {
+      const bars = [
+        { high: 105, low: 100 }, // 5%
+        { high: 95, low: 100 },  // invalid: high < low -> skipped
+        { high: 103, low: 100 }, // 3%
+        { high: NaN, low: 100 }  // invalid -> skipped
+      ];
+      expect(calculateAdr20Percent(bars)).toBe(4.0);
+    });
+
+    it('returns null when no valid bars exist', () => {
+      expect(calculateAdr20Percent([])).toBeNull();
+      expect(calculateAdr20Percent([{ high: 10, low: 0 }])).toBeNull();
+    });
+  });
+
+  describe('RiskSettings persistence & sanitization', () => {
+    it('sanitizes out-of-range or non-finite values back to defaults', () => {
+      const sanitized = sanitizeRiskSettings({
+        accountSize: -500,
+        riskPercent: 150,
+        maxAllocationPercent: NaN
+      });
+      expect(sanitized).toEqual(DEFAULT_RISK_SETTINGS);
+    });
+
+    it('loads and saves risk settings safely via injected storage', () => {
+      const store = new Map<string, string>();
+      const mockStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); }
+      };
+
+      expect(loadRiskSettings(mockStorage)).toEqual(DEFAULT_RISK_SETTINGS);
+
+      saveRiskSettings({ accountSize: 50000, riskPercent: 0.5, maxAllocationPercent: 20 }, mockStorage);
+      expect(loadRiskSettings(mockStorage)).toEqual({
+        accountSize: 50000,
+        riskPercent: 0.5,
+        maxAllocationPercent: 20
+      });
+    });
+
+    it('falls back gracefully if storage throws', () => {
+      const brokenStorage = {
+        getItem: () => { throw new Error('SecurityError'); },
+        setItem: () => { throw new Error('QuotaExceededError'); }
+      };
+      expect(loadRiskSettings(brokenStorage)).toEqual(DEFAULT_RISK_SETTINGS);
+      expect(() => saveRiskSettings(DEFAULT_RISK_SETTINGS, brokenStorage)).not.toThrow();
+    });
+  });
+
+  describe('formatOrderTicket', () => {
+    it('formats a complete copy-ready order ticket for valid trades', () => {
+      const state = {
+        id: 'rr_1',
+        startTime: 100 as any,
+        endTime: 200 as any,
+        entryPrice: 100,
+        stopPrice: 95,
+        targetPrice: 115,
+        accountSize: 100000,
+        riskPercent: 1.0,
+        maxAllocationPercent: 25.0,
+        adr20Percent: 5.0
+      };
+      const metrics = calculatePositionMetrics(state);
+      const ticket = formatOrderTicket('nvda', state, metrics);
+
+      expect(ticket).toContain('LONG NVDA');
+      expect(ticket).toContain('200 sh @ $100.00');
+      expect(ticket).toContain('Stop $95.00 (-5.00%)');
+      expect(ticket).toContain('Target $115.00 (R:R 3.00)');
+      expect(ticket).toContain('Risk $1,000');
+      expect(ticket).toContain('1.00×ADR');
+    });
   });
 });

@@ -2,7 +2,14 @@ import { createMultiPaneChart, type MultiPaneChartBundle } from './chart/createM
 import { apiFetch, LiveFeed, type LiveMessage, type FeedState } from './api/client';
 import { LRUPrefetchCache, normalizeTime, type ParsedHistoryData } from './cache/LRUPrefetchCache';
 import { CommandPalette } from './ui/CommandPalette';
+import { RiskHudPanel } from './ui/RiskHudPanel';
 import { DrawingSyncEngine } from './chart/DrawingSyncEngine';
+import {
+  calculateAdr20Percent,
+  loadRiskSettings,
+  saveRiskSettings,
+  type RiskProfileSettings
+} from './chart/positionSizer';
 import type { Time } from 'lightweight-charts';
 
 export const DEFAULT_WATCHLIST = ['NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMD', 'META', 'GOOGL', 'AMZN', 'SPY', 'QQQ', 'IWM', 'SMH'];
@@ -13,8 +20,11 @@ let currentTimeframe = '1D';
 let currentBars: any[] = [];
 let currentBenchmarkClose: number | null = null;
 const latestBenchmarkCloseBySymbol = new Map<string, number>();
+const adr20BySymbol = new Map<string, number>();
+let riskSettings: RiskProfileSettings = loadRiskSettings();
 let liveFeed: LiveFeed | null = null;
 let commandPalette: CommandPalette | null = null;
+let riskHudPanel: RiskHudPanel | null = null;
 let drawingSyncEngine: DrawingSyncEngine | null = null;
 let activeWatchlist: string[] = [...DEFAULT_WATCHLIST];
 
@@ -61,9 +71,31 @@ async function initTerminal() {
   if (!container) return;
 
   chartBundle = createMultiPaneChart(container);
+  riskSettings = loadRiskSettings();
+
+  const mainContainer = document.getElementById('mainContainer') || document.body;
+  const btnToggleSizer = document.getElementById('btnToggleSizer');
+
+  riskHudPanel = new RiskHudPanel({
+    container: mainContainer,
+    initialSettings: riskSettings,
+    onSettingsChange: (next) => {
+      riskSettings = saveRiskSettings(next);
+      drawingSyncEngine?.updateAllRiskSettings(riskSettings, true);
+    },
+    onAttachRR: () => {
+      attachDemoRiskReward();
+    },
+    onVisibilityChange: (visible) => {
+      btnToggleSizer?.classList.toggle('active', visible);
+    }
+  });
 
   drawingSyncEngine = new DrawingSyncEngine({
-    getSeries: () => chartBundle?.candleSeries || null
+    getSeries: () => chartBundle?.candleSeries || null,
+    onActiveChange: (snapshot) => {
+      riskHudPanel?.setSnapshot(snapshot);
+    }
   });
 
   setupLiveFeed();
@@ -75,6 +107,10 @@ async function initTerminal() {
   // Attach button events
   const btnRR = document.getElementById('btnAttachRR');
   btnRR?.addEventListener('click', attachDemoRiskReward);
+
+  btnToggleSizer?.addEventListener('click', () => {
+    riskHudPanel?.toggle();
+  });
 
   const btnPalette = document.getElementById('btnCommandPalette');
   btnPalette?.addEventListener('click', () => {
@@ -115,6 +151,8 @@ function setupCommandPalette() {
     onAction: (actionId) => {
       if (actionId === 'attach_rr') {
         attachDemoRiskReward();
+      } else if (actionId === 'toggle_sizer') {
+        riskHudPanel?.toggle();
       } else if (actionId === 'fit_content') {
         chartBundle?.chart.timeScale().fitContent();
       } else if (actionId === 'flip_next') {
@@ -260,6 +298,29 @@ async function fetchHistoryBars(symbol: string, timeframe: string, signal?: Abor
   return Array.isArray(data) ? data : data?.bars || [];
 }
 
+function getAdrCacheKey(symbol: string): string {
+  const clean = symbol.trim().toUpperCase();
+  const colonIdx = clean.indexOf(':');
+  return colonIdx !== -1 ? clean.slice(colonIdx + 1) : clean;
+}
+
+function getAdr20ForSymbol(symbol: string): number | null {
+  const val = adr20BySymbol.get(getAdrCacheKey(symbol));
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+}
+
+function syncAdrContext(symbol: string): void {
+  const adr20 = getAdr20ForSymbol(symbol);
+  const hdrAdrBadge = document.getElementById('hdrAdrBadge');
+  if (hdrAdrBadge) {
+    hdrAdrBadge.textContent = adr20 !== null ? `ADR20 ${adr20.toFixed(2)}%` : 'ADR20 —';
+  }
+  riskHudPanel?.setSymbolContext(symbol, adr20);
+  if (adr20 !== null) {
+    drawingSyncEngine?.updateAllRiskSettings({ adr20Percent: adr20 }, false);
+  }
+}
+
 function applyChartData(parsed: ParsedHistoryData): void {
   if (!chartBundle) return;
 
@@ -277,6 +338,33 @@ function applyChartData(parsed: ParsedHistoryData): void {
   chartBundle.rsSeries.setData(parsed.rsData);
   if (parsed.candleData.length > 0) {
     chartBundle.chart.timeScale().fitContent();
+  }
+
+  if (currentTimeframe.trim().toUpperCase() === '1D') {
+    const adr20 = calculateAdr20Percent(parsed.bars);
+    if (adr20 !== null) {
+      adr20BySymbol.set(getAdrCacheKey(currentSymbol), adr20);
+    }
+    syncAdrContext(currentSymbol);
+  } else {
+    syncAdrContext(currentSymbol);
+    if (getAdr20ForSymbol(currentSymbol) === null) {
+      const targetSym = currentSymbol;
+      void prefetchCache
+        .load(targetSym, '1D', fetchHistoryBars, undefined, getBenchmarkForSymbol(targetSym))
+        .then((dailyParsed) => {
+          const adr20 = calculateAdr20Percent(dailyParsed.bars);
+          if (adr20 !== null) {
+            adr20BySymbol.set(getAdrCacheKey(targetSym), adr20);
+            if (isSymbolMatch(currentSymbol, targetSym)) {
+              syncAdrContext(currentSymbol);
+            }
+          }
+        })
+        .catch(() => {
+          // Non-fatal: intraday chart remains usable without daily ADR20
+        });
+    }
   }
 }
 
@@ -471,6 +559,7 @@ function attachDemoRiskReward() {
   const targetPrice = Number((entryPrice * 1.15).toFixed(2)); // 15% target (3:1 R:R)
   const startTime = normalizeTime(lastBar.time);
   const endTime = (typeof startTime === 'number' ? (startTime + 86400 * 20) : startTime) as Time;
+  const liveAdr20 = getAdr20ForSymbol(currentSymbol) ?? 0;
 
   drawingSyncEngine.addRiskReward({
     id: `rr_${Date.now()}`,
@@ -479,10 +568,10 @@ function attachDemoRiskReward() {
     entryPrice,
     stopPrice,
     targetPrice,
-    accountSize: 100000,
-    riskPercent: 1.0,
-    maxAllocationPercent: 25.0,
-    adr20Percent: 4.5
+    accountSize: riskSettings.accountSize,
+    riskPercent: riskSettings.riskPercent,
+    maxAllocationPercent: riskSettings.maxAllocationPercent,
+    adr20Percent: liveAdr20
   });
 }
 

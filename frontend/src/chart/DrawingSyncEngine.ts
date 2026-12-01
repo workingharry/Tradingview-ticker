@@ -1,6 +1,12 @@
 import type { ISeriesApi, SeriesType, Time } from 'lightweight-charts';
 import { RiskRewardPrimitive, type RiskRewardState } from './primitives/RiskRewardPrimitive';
+import type { PositionSizerMetrics, RiskProfileSettings } from './positionSizer';
 import { apiFetch } from '../api/client';
+
+export interface ActiveRiskSnapshot {
+  state: RiskRewardState;
+  metrics: PositionSizerMetrics;
+}
 
 export interface StoredDrawing {
   id: string;
@@ -22,6 +28,7 @@ export interface DrawingSyncEngineOptions {
   apiDeleteFn?: (id: string) => Promise<any>;
   apiClearFn?: (symbol: string) => Promise<any>;
   apiFetchFn?: (symbol: string) => Promise<StoredDrawing[]>;
+  onActiveChange?: (snapshot: ActiveRiskSnapshot | null) => void;
 }
 
 export class DrawingSyncEngine {
@@ -30,6 +37,7 @@ export class DrawingSyncEngine {
   private currentSymbol = '';
   private currentGeneration = 0;
   private activePrimitives = new Map<string, RiskRewardPrimitive>();
+  private lastActiveId: string | null = null;
   private saveDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private revisions = new Map<string, number>();
   private isDestroyed = false;
@@ -38,10 +46,12 @@ export class DrawingSyncEngine {
   private apiDeleteFn: (id: string) => Promise<any>;
   private apiClearFn: (symbol: string) => Promise<any>;
   private apiFetchFn: (symbol: string) => Promise<StoredDrawing[]>;
+  private onActiveChange?: (snapshot: ActiveRiskSnapshot | null) => void;
 
   constructor(options: DrawingSyncEngineOptions) {
     this.getSeries = options.getSeries;
     this.debounceMs = options.debounceMs ?? 300;
+    this.onActiveChange = options.onActiveChange;
 
     this.apiSaveFn =
       options.apiSaveFn ||
@@ -128,6 +138,7 @@ export class DrawingSyncEngine {
           }
         }
       }
+      this.emitActiveSnapshot();
     } catch (err) {
       console.error('[DrawingSyncEngine] Failed to load drawings for', cleanSym, err);
     }
@@ -136,7 +147,46 @@ export class DrawingSyncEngine {
   public addRiskReward(state: RiskRewardState): RiskRewardPrimitive | null {
     if (this.isDestroyed || !this.currentSymbol) return null;
     const primitive = this.instantiateAndAttach(state, true);
+    this.emitActiveSnapshot();
     return primitive;
+  }
+
+  public getLatestSnapshot(): ActiveRiskSnapshot | null {
+    let target: RiskRewardPrimitive | undefined;
+    if (this.lastActiveId && this.activePrimitives.has(this.lastActiveId)) {
+      target = this.activePrimitives.get(this.lastActiveId);
+    } else {
+      for (const primitive of this.activePrimitives.values()) {
+        target = primitive;
+      }
+    }
+    if (!target) return null;
+    return {
+      state: target.getState(),
+      metrics: target.getMetrics()
+    };
+  }
+
+  public updateAllRiskSettings(
+    patch: Partial<RiskProfileSettings> & { adr20Percent?: number },
+    persist = true
+  ): void {
+    if (this.isDestroyed) return;
+    let updated = false;
+    for (const primitive of this.activePrimitives.values()) {
+      primitive.updateState(patch);
+      if (persist && this.currentSymbol) {
+        this.queueDebouncedSave(primitive.getState());
+      }
+      updated = true;
+    }
+    if (updated) {
+      this.emitActiveSnapshot();
+    }
+  }
+
+  private emitActiveSnapshot(): void {
+    this.onActiveChange?.(this.getLatestSnapshot());
   }
 
   private instantiateAndAttach(state: RiskRewardState, triggerImmediateSave: boolean): RiskRewardPrimitive | null {
@@ -144,7 +194,13 @@ export class DrawingSyncEngine {
     if (!series) return null;
 
     const primitive = new RiskRewardPrimitive(state, {
-      onChange: (updatedState) => {
+      onPreview: (updatedState, metrics) => {
+        this.lastActiveId = updatedState.id;
+        this.onActiveChange?.({ state: updatedState, metrics });
+      },
+      onChange: (updatedState, metrics) => {
+        this.lastActiveId = updatedState.id;
+        this.onActiveChange?.({ state: updatedState, metrics });
         this.queueDebouncedSave(updatedState);
       },
       onRemove: (id) => {
@@ -154,6 +210,7 @@ export class DrawingSyncEngine {
 
     series.attachPrimitive(primitive);
     this.activePrimitives.set(state.id, primitive);
+    this.lastActiveId = state.id;
 
     if (triggerImmediateSave) {
       this.persistToServer({
@@ -231,8 +288,12 @@ export class DrawingSyncEngine {
         // Safe detach
       }
       this.activePrimitives.delete(id);
+      if (this.lastActiveId === id) {
+        this.lastActiveId = null;
+      }
     }
     this.revisions.delete(id);
+    this.emitActiveSnapshot();
 
     // 3. Delete from backend SQLite
     try {
@@ -271,7 +332,9 @@ export class DrawingSyncEngine {
       }
     }
     this.activePrimitives.clear();
+    this.lastActiveId = null;
     this.revisions.clear();
+    this.emitActiveSnapshot();
   }
 
   public reAttachAllToChart(): void {
