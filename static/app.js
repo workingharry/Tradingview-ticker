@@ -176,6 +176,16 @@ function syncLogicalRangeTo(targetChart, range) {
   return true;
 }
 
+var secondaryRangeSyncSuppressedUntil = 0;
+
+function suppressSecondaryRangeSync(durationMs) {
+  var ms = (typeof durationMs === "number" && isFinite(durationMs) && durationMs > 0) ? durationMs : 150;
+  var until = Date.now() + ms;
+  if (until > secondaryRangeSyncSuppressedUntil) {
+    secondaryRangeSyncSuppressedUntil = until;
+  }
+}
+
 /** 雙向綁定兩張圖的邏輯範圍；onPrimaryChange 會在主圖範圍改變時呼叫（例如重畫繪圖層）。 */
 function bindLogicalRangeSync(primaryChart, secondaryChart, onPrimaryChange) {
   if (!primaryChart || !secondaryChart) return;
@@ -187,7 +197,7 @@ function bindLogicalRangeSync(primaryChart, secondaryChart, onPrimaryChange) {
     try { syncLogicalRangeTo(secondaryChart, range); } finally { syncing = false; }
   });
   secondaryChart.timeScale().subscribeVisibleLogicalRangeChange(function(range) {
-    if (syncing || !range) return;
+    if (syncing || !range || Date.now() < secondaryRangeSyncSuppressedUntil) return;
     syncing = true;
     try { syncLogicalRangeTo(primaryChart, range); } finally { syncing = false; }
   });
@@ -4892,6 +4902,7 @@ function updateRsPane(bars, benchBars) {
     mansfieldLen: 52
   });
   // RS 副圖的時間軸要和主圖相同，邏輯範圍同步才會對齊
+  suppressSecondaryRangeSync(200);
   var rsAxis = getSeriesTimeAxis(candleSeries, bars);
   if (rsLinePaneSeries && typeof rsLinePaneSeries.setData === "function") {
     rsLinePaneSeries.setData(padToTimeAxis([], rsAxis));
@@ -5385,6 +5396,7 @@ function renderChartData(bars, options) {
     };
   });
 
+  suppressSecondaryRangeSync(200);
   candleSeries.setData(candleData);
   volumeSeries.setData(volumeData);
 
@@ -5494,6 +5506,9 @@ function renderChartData(bars, options) {
   }
   if (typeof setPriceScaleMode === "function") {
     setPriceScaleMode(currentPriceScaleMode);
+  }
+  if (chart && rsChart) {
+    try { syncLogicalRangeTo(rsChart, chart.timeScale().getVisibleLogicalRange()); } catch (eSync) {}
   }
 }
 
@@ -7064,15 +7079,39 @@ function toDrawingEpochSec(t) {
 /** 安全的時間轉座標轉換（含右側留白延伸與 K 棒區間線性內插） */
 function safeTimeToCoordinate(ts, t, axisTimes, tfSec) {
   if (!isValidChartTime(t) || !ts || typeof ts.timeToCoordinate !== "function") return null;
-  try {
-    var coord = ts.timeToCoordinate(t);
-    if (coord !== null && typeof coord === "number" && isFinite(coord)) return coord;
-  } catch (e) {}
 
   var times = Array.isArray(axisTimes) ? axisTimes : (typeof getMainTimeAxis === "function" ? getMainTimeAxis() : null);
+  var tNum = toDrawingEpochSec(t);
+
+  // Lightweight Charts 4.2.0 returns 0 instead of null for non-exact timestamps;
+  // only call timeToCoordinate directly when no axis is provided or t matches an exact bar.
+  var isExactBar = !Array.isArray(times) || times.length === 0 || tNum <= 0;
+  if (!isExactBar) {
+    var eLo = 0;
+    var eHi = times.length - 1;
+    while (eLo <= eHi) {
+      var eMid = (eLo + eHi) >> 1;
+      var eTime = toDrawingEpochSec(times[eMid]);
+      if (eTime === tNum) {
+        isExactBar = true;
+        break;
+      } else if (eTime < tNum) {
+        eLo = eMid + 1;
+      } else {
+        eHi = eMid - 1;
+      }
+    }
+  }
+
+  if (isExactBar) {
+    try {
+      var coord = ts.timeToCoordinate(t);
+      if (coord !== null && typeof coord === "number" && isFinite(coord)) return coord;
+    } catch (e) {}
+  }
+
   if (!Array.isArray(times) || times.length === 0 || typeof ts.logicalToCoordinate !== "function") return null;
 
-  var tNum = toDrawingEpochSec(t);
   var lastIdx = times.length - 1;
   var firstTime = toDrawingEpochSec(times[0]);
   var lastTime = toDrawingEpochSec(times[lastIdx]);
@@ -7111,8 +7150,19 @@ function safeTimeToCoordinate(ts, t, axisTimes, tfSec) {
     }
   }
   try {
-    var fallbackCoord = ts.logicalToCoordinate(logical);
-    return (fallbackCoord !== null && typeof fallbackCoord === "number" && isFinite(fallbackCoord)) ? fallbackCoord : null;
+    var baseIdx = Math.floor(logical);
+    var frac = logical - baseIdx;
+    if (Math.abs(frac) < 1e-9) {
+      var exactCoord = ts.logicalToCoordinate(Math.round(logical));
+      return (exactCoord !== null && typeof exactCoord === "number" && isFinite(exactCoord)) ? exactCoord : null;
+    }
+    var c0 = ts.logicalToCoordinate(baseIdx);
+    var c1 = ts.logicalToCoordinate(baseIdx + 1);
+    if (c0 !== null && typeof c0 === "number" && isFinite(c0) && c1 !== null && typeof c1 === "number" && isFinite(c1)) {
+      return c0 + frac * (c1 - c0);
+    }
+    if (c0 !== null && typeof c0 === "number" && isFinite(c0)) return c0;
+    return null;
   } catch (e2) {
     return null;
   }
@@ -7218,6 +7268,9 @@ function clampAndSetVisibleRange(range) {
   }
   if (typeof setPriceScaleMode === "function") {
     setPriceScaleMode(currentPriceScaleMode);
+  }
+  if (chart && rsChart) {
+    try { syncLogicalRangeTo(rsChart, chart.timeScale().getVisibleLogicalRange()); } catch (eSync) {}
   }
 }
 
@@ -10028,15 +10081,15 @@ function initEventListeners() {
           var xCenter = d.time ? safeTimeToCoordinate(timeScale, d.time, drawAxisTimes, drawTfSec) : drawingCanvas.width * 0.5;
           if (xCenter === null || isNaN(xCenter)) xCenter = drawingCanvas.width * 0.5;
           var boxWidth = Math.min(260, drawingCanvas.width * 0.45);
-          var left = Math.max(10, xCenter);
-          var right = Math.min(Math.max(left, drawingCanvas.width - 4), left + boxWidth);
+          var left = xCenter;
+          var right = Math.min(drawingCanvas.width - 4, left + boxWidth);
           var drawWidth = Math.max(0, right - left);
 
           var yEntry = candlestickSeries.priceToCoordinate(d.entryPrice);
           var yTarget = candlestickSeries.priceToCoordinate(d.targetPrice);
           var yStop = candlestickSeries.priceToCoordinate(d.stopPrice);
 
-          if (drawWidth > 0 && yEntry !== null && yTarget !== null && yStop !== null) {
+          if (drawWidth > 0 && right > 0 && yEntry !== null && yTarget !== null && yStop !== null) {
             var targetTop = Math.min(yTarget, yEntry);
             var targetHeight = Math.max(2, Math.abs(yTarget - yEntry));
             ctx.fillStyle = "rgba(34, 197, 94, 0.08)";
@@ -10150,6 +10203,13 @@ function initEventListeners() {
             ctx.textAlign = "right";
             ctx.fillText("雙擊編輯", right - 8, yEntry - 8);
             ctx.textAlign = "left";
+          } else {
+            d.boxLeft = null;
+            d.boxRight = null;
+            d.targetHandleY = null;
+            d.stopHandleY = null;
+            d.closeBtnX = null;
+            d.closeBtnY = null;
           }
         } else if (d.type === "ruler") {
           var rx1 = d.time1 ? safeTimeToCoordinate(timeScale, d.time1, drawAxisTimes, drawTfSec) : d.x1;

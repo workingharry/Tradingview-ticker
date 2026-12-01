@@ -755,22 +755,29 @@ def _run_full_drawing_e2e(driver):
     })()""")
     assert new_bar_delta["diff"] <= 1.0, f"Whitespace drawing jumped relative to bars on new bar: {new_bar_delta}"
 
-    # (b) Switching 1D -> 1W -> 1h -> 1D keeps whitespace drawing coordinates finite & returns cleanly
+    # (b) Switching 1D -> 1W -> 1h -> 1D keeps whitespace & K-bar drawing coordinates finite, uncorrupted, and returns cleanly
     tf_check = driver.eval("""(async () => {
         const results = {};
         const tl = drawings.find(d => d.type === 'trendline');
+        const rr = drawings.find(d => d.type === 'risk-reward');
         for (const tf of ['1D', '1W', '1h', '1D']) {
             const btn = document.querySelector(`.tf-btn[data-tf="${tf}"]`);
             btn.click();
-            await new Promise(r => setTimeout(r, 450));
-            const x1 = safeTimeToCoordinate(chart.timeScale(), tl.time1, getMainTimeAxis(), TF_SECONDS[activeTimeframe] || 86400);
-            const x2 = safeTimeToCoordinate(chart.timeScale(), tl.time2, getMainTimeAxis(), TF_SECONDS[activeTimeframe] || 86400);
-            results[tf] = { activeTimeframe, x1, x2 };
+            await new Promise(r => setTimeout(r, 500));
+            const ts = chart.timeScale();
+            const vr = ts.getVisibleLogicalRange();
+            const x1 = safeTimeToCoordinate(ts, tl.time1, getMainTimeAxis(), TF_SECONDS[activeTimeframe] || 86400);
+            const x2 = safeTimeToCoordinate(ts, tl.time2, getMainTimeAxis(), TF_SECONDS[activeTimeframe] || 86400);
+            const rrX = rr ? safeTimeToCoordinate(ts, rr.time, getMainTimeAxis(), TF_SECONDS[activeTimeframe] || 86400) : null;
+            results[tf] = { activeTimeframe, bars: currentRawBars.length, vr, x1, x2, rrX, rrBoxLeft: rr ? rr.boxLeft : null };
         }
         return results;
     })()""")
     for tf in ("1D", "1W", "1h"):
         assert tf_check[tf]["x1"] is not None and tf_check[tf]["x2"] is not None, f"Missing coords on {tf}: {tf_check}"
+        assert tf_check[tf]["vr"]["to"] >= tf_check[tf]["bars"] - 1, f"Visible range collapsed on {tf}: {tf_check[tf]}"
+        assert tf_check[tf]["x2"] > tf_check[tf]["x1"] + 0.5, f"Trendline collapsed on {tf}: {tf_check[tf]}"
+    assert tf_check["1W"]["rrX"] is not None and tf_check["1W"]["rrX"] > 50, f"1W R:R collapsed to 0: {tf_check['1W']}"
 
     # (c) Switching symbol away and back preserves drawings
     saved_cnt_before = driver.eval("drawings.length")

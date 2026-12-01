@@ -1055,6 +1055,78 @@ class TestMegaPhase6DrawingsAndLines(unittest.TestCase):
         self.assertEqual(res["afterSecondPlace"]["count"], 2)
         self.assertEqual(res["afterSecondPlace"]["tool"], "cursor")
 
+    def test_cross_timeframe_interpolation_and_offscreen_rr_not_clamped(self):
+        js_code = """
+        var axisTimes = [1700000000, 1700604800, 1701209600]; // weekly bars
+        var ts = {
+            timeToCoordinate: function(t) {
+                var idx = axisTimes.indexOf(t);
+                if (idx === -1) return null;
+                return idx * 100;
+            },
+            logicalToCoordinate: function(l) {
+                // Lightweight Charts 4.2.0 returns 0 for non-integer logical indices!
+                if (Math.floor(l) !== l) return 0;
+                return l * 100;
+            }
+        };
+        var midDay = 1700302400; // halfway between bar 0 and bar 1
+        var interpCoord = safeTimeToCoordinate(ts, midDay, axisTimes, 604800);
+        var exactZeroCoord = safeTimeToCoordinate(ts, axisTimes[0], axisTimes, 604800);
+
+        // Offscreen-left R:R box must not be clamped to x=10
+        initEventListeners();
+        var dc = document.getElementById("drawingCanvas");
+        dc.clientWidth = 1000;
+        dc.clientHeight = 500;
+        dc.width = 1000;
+        dc.height = 500;
+        var noop = function() {};
+        dc.getContext = function() {
+            return {
+                clearRect: noop, save: noop, restore: noop, beginPath: noop, moveTo: noop,
+                lineTo: noop, stroke: noop, fill: noop, arc: noop, setLineDash: noop,
+                fillRect: noop, strokeRect: noop, fillText: noop
+            };
+        };
+        chart = {
+            timeScale: function() {
+                return {
+                    timeToCoordinate: function(t) { return t === 1690000000 ? -500 : 200; },
+                    logicalToCoordinate: function(l) { return l < 0 ? -500 : 200; }
+                };
+            }
+        };
+        candlestickSeries = {
+            priceToCoordinate: function(p) { return 300 - p; },
+            coordinateToPrice: function(y) { return 300 - y; }
+        };
+        currentRawBars = axisTimes.map(function(t) { return { time: t, open: 100, high: 110, low: 90, close: 105 }; });
+        var offscreenRr = {
+            type: "risk-reward",
+            time: 1690000000,
+            entryPrice: 100,
+            targetPrice: 115,
+            stopPrice: 94,
+            boxLeft: 999,
+            boxRight: 1200
+        };
+        drawings = [offscreenRr];
+        renderDrawingCanvas();
+
+        return {
+            interpCoord: interpCoord,
+            exactZeroCoord: exactZeroCoord,
+            offscreenLeft: offscreenRr.boxLeft,
+            offscreenRight: offscreenRr.boxRight
+        };
+        """
+        res = self._execute_node_eval(js_code)
+        self.assertAlmostEqual(res["interpCoord"], 50.0, delta=0.5)
+        self.assertEqual(res["exactZeroCoord"], 0)
+        self.assertIsNone(res["offscreenLeft"])
+        self.assertIsNone(res["offscreenRight"])
+
 
 if __name__ == "__main__":
     unittest.main()
