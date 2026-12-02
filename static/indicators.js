@@ -1085,6 +1085,208 @@
     };
   }
 
+  /**
+   * Finds the index of the bar right after the most recent decisive role-flip
+   * for a moving average (support <-> resistance), searching backward from the
+   * end of the series. A "decisive" flip is a bar that CLOSED on the side
+   * opposite `trend` beyond `breakThresholdPct`, matching the breach definition
+   * used by scoreMaRespect below. Scoring only the bars since this point avoids
+   * mixing a prior regime's "right side" bars into the current regime's tally
+   * (e.g. an MA that flipped from support to resistance last week still has a
+   * long history of closes above it from when it was a good support).
+   * @param {Array<number>} closes
+   * @param {Array<number|null>} maValues aligned with closes (null before seed)
+   * @param {string} trend "above" (MA currently acting as support) or "below" (resistance)
+   * @param {number} breakThresholdPct
+   * @param {number} floorIndex earliest index the MA has a value (period - 1)
+   * @param {number} searchFloorIndex earliest index to search back to (safety cap)
+   * @returns {number} index of the first bar of the current regime
+   */
+  function findMaRegimeStart(closes, maValues, trend, breakThresholdPct, floorIndex, searchFloorIndex) {
+    var n = closes.length;
+    for (var i = n - 1; i >= searchFloorIndex; i--) {
+      var maVal = maValues[i];
+      if (maVal === null || maVal === undefined) continue;
+      var c = closes[i];
+      if (trend === "above") {
+        if (c < maVal * (1 - breakThresholdPct / 100)) {
+          return Math.min(i + 1, n - 1);
+        }
+      } else {
+        if (c >= maVal * (1 + breakThresholdPct / 100)) {
+          return Math.min(i + 1, n - 1);
+        }
+      }
+    }
+    return Math.max(searchFloorIndex, floorIndex);
+  }
+
+  /**
+   * Scores how well a single moving average (EMA or SMA) has acted as
+   * support/resistance since its most recent role flip. A wick that
+   * touches/pierces the MA band but still closes back on the "right" side
+   * counts as a respected bounce; a bar that actually closes through the
+   * band counts as a breach.
+   * @param {Array<{time:number, high:number, low:number, close:number}>} bars
+   * @param {string} maType "EMA" or "SMA"
+   * @param {number} period
+   * @param {Object} [opts]
+   * @param {number} [opts.lookback=60] safety cap: max bars to search backward
+   *   for the MA's most recent role flip, and the fallback window if no flip is found
+   * @param {number} [opts.touchThresholdPct=0.5]
+   * @param {number} [opts.breakThresholdPct=0.25]
+   * @param {number} [opts.minTouches=2]
+   * @returns {Object|null} null if the MA has insufficient data or qualifying touches
+   */
+  function scoreMaRespect(bars, maType, period, opts) {
+    if (!Array.isArray(bars) || bars.length < period || period <= 0) return null;
+    opts = opts || {};
+    var lookback = opts.lookback || 60;
+    var touchThresholdPct = typeof opts.touchThresholdPct === "number" ? opts.touchThresholdPct : 0.5;
+    var breakThresholdPct = typeof opts.breakThresholdPct === "number" ? opts.breakThresholdPct : 0.25;
+    var minTouches = typeof opts.minTouches === "number" ? opts.minTouches : 2;
+
+    var closes = bars.map(function (b) { return safeNum(b.close); });
+
+    // Build a dense (bars-aligned) MA series from the existing calcSMA/calcEMA
+    // output so this reuses the same formula/rounding already shown on the
+    // terminal's charts (calcSMA/calcEMA return a sparse {time, value} list
+    // starting at index period-1 of the full series).
+    var sparse = maType === "SMA" ? calcSMA(bars, period) : calcEMA(bars, period);
+    if (!sparse.length) return null;
+    var maValues = new Array(bars.length).fill(null);
+    var sparseMap = {};
+    for (var si = 0; si < sparse.length; si++) sparseMap[sparse[si].time] = sparse[si].value;
+    for (var bi = 0; bi < bars.length; bi++) {
+      var mv = sparseMap[bars[bi].time];
+      maValues[bi] = (mv === undefined) ? null : mv;
+    }
+
+    var lastClose = closes[closes.length - 1];
+    var lastMa = maValues[maValues.length - 1];
+    if (lastMa === null || !isFinite(lastMa)) return null;
+
+    var trend = lastClose >= lastMa ? "above" : "below";
+
+    var floorIndex = period - 1;
+    var searchFloorIndex = Math.max(floorIndex, bars.length - lookback);
+    var regimeStart = findMaRegimeStart(closes, maValues, trend, breakThresholdPct, floorIndex, searchFloorIndex);
+    var windowStart = Math.max(regimeStart, floorIndex + 1);
+
+    var bounces = 0, breaches = 0, wrongSideBars = 0, lookbackBars = 0;
+    for (var i = windowStart; i < bars.length; i++) {
+      var maVal = maValues[i];
+      var prevMa = maValues[i - 1];
+      if (maVal === null || prevMa === null) continue;
+      lookbackBars++;
+
+      var barHigh = safeNum(bars[i].high);
+      var barLow = safeNum(bars[i].low);
+      var barClose = closes[i];
+      var prevClose = closes[i - 1];
+
+      if (trend === "above") {
+        var cameFromAbove = prevClose >= prevMa * (1 - breakThresholdPct / 100);
+        var closedBelow = barClose < maVal * (1 - breakThresholdPct / 100);
+        if (closedBelow) wrongSideBars++;
+        if (cameFromAbove && closedBelow) {
+          breaches++;
+        } else if (cameFromAbove && !closedBelow && barLow <= maVal * (1 + touchThresholdPct / 100)) {
+          bounces++;
+        }
+      } else {
+        var cameFromBelow = prevClose < prevMa * (1 + breakThresholdPct / 100);
+        var closedAbove = barClose >= maVal * (1 + breakThresholdPct / 100);
+        if (closedAbove) wrongSideBars++;
+        if (cameFromBelow && closedAbove) {
+          breaches++;
+        } else if (cameFromBelow && !closedAbove && barHigh >= maVal * (1 - touchThresholdPct / 100)) {
+          bounces++;
+        }
+      }
+    }
+
+    var touches = bounces + breaches;
+    if (touches < minTouches || lookbackBars === 0) return null;
+
+    return {
+      maType: maType,
+      period: period,
+      trend: trend, // "above" = acting as support, "below" = acting as resistance
+      score: bounces / touches,
+      bounces: bounces,
+      breaches: breaches,
+      touches: touches,
+      wrongSideBars: wrongSideBars,
+      lookbackBars: lookbackBars,
+      regimeBars: bars.length - regimeStart,
+      lastMaValue: lastMa,
+      lastClose: lastClose
+    };
+  }
+
+  /**
+   * Scans a period range (default EMA+SMA 10-50) and ranks which moving
+   * average has most reliably acted as support/resistance since its most
+   * recent role flip. Ported from `feat/ma-respect-scanner`'s
+   * calcMARespectScores with the regime-detection fix validated against
+   * NVDA/SN/LFST/LIND (see scratch/ema_support_resistance_scan.py).
+   * @param {Array<{time:number, high:number, low:number, close:number}>} bars
+   * @param {Object} [opts]
+   * @param {number} [opts.minPeriod=10]
+   * @param {number} [opts.maxPeriod=50]
+   * @param {Array<string>} [opts.maTypes=["EMA","SMA"]]
+   * @param {number} [opts.lookback=60]
+   * @param {number} [opts.touchThresholdPct=0.5]
+   * @param {number} [opts.breakThresholdPct=0.25]
+   * @param {number} [opts.minTouches=2]
+   * @param {number} [opts.topN=5]
+   * @returns {Array<Object>} ranked candidates, best first (empty if none qualify)
+   */
+  function calcMaSupportResistance(bars, opts) {
+    if (!Array.isArray(bars) || !bars.length) return [];
+    opts = opts || {};
+    var minPeriod = opts.minPeriod || 10;
+    var maxPeriod = opts.maxPeriod || 50;
+    var maTypes = Array.isArray(opts.maTypes) && opts.maTypes.length ? opts.maTypes : ["EMA", "SMA"];
+    var lookback = opts.lookback || 60;
+    var topN = opts.topN || 5;
+
+    var candidates = [];
+    for (var ti = 0; ti < maTypes.length; ti++) {
+      for (var period = minPeriod; period <= maxPeriod; period++) {
+        var res = scoreMaRespect(bars, maTypes[ti], period, {
+          lookback: lookback,
+          touchThresholdPct: opts.touchThresholdPct,
+          breakThresholdPct: opts.breakThresholdPct,
+          minTouches: opts.minTouches
+        });
+        if (res) candidates.push(res);
+      }
+    }
+    if (!candidates.length) return [];
+
+    var maxWrongRatio = 0.45;
+    var strict = candidates.filter(function (c) { return c.wrongSideBars <= Math.floor(lookback * maxWrongRatio); });
+    var pool = strict.length ? strict : candidates;
+
+    pool.sort(function (a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      var aClean = a.wrongSideBars === 0 ? 0 : 1;
+      var bClean = b.wrongSideBars === 0 ? 0 : 1;
+      if (aClean !== bClean) return aClean - bClean;
+      if (b.lookbackBars !== a.lookbackBars) return b.lookbackBars - a.lookbackBars;
+      if (a.wrongSideBars !== b.wrongSideBars) return a.wrongSideBars - b.wrongSideBars;
+      if (b.touches !== a.touches) return b.touches - a.touches;
+      var aEma = a.maType === "EMA" ? 0 : 1;
+      var bEma = b.maType === "EMA" ? 0 : 1;
+      if (aEma !== bEma) return aEma - bEma;
+      return a.period - b.period;
+    });
+
+    return pool.slice(0, topN);
+  }
+
   return {
     calcSMA,
     calcEMA,
@@ -1098,6 +1300,8 @@
     calcATR,
     calcAnchoredVWAP,
     calcATRToolkit,
+    scoreMaRespect,
+    calcMaSupportResistance,
     parsePineInputs,
     getBarSource
   };
