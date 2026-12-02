@@ -137,6 +137,12 @@
           <span id="apiSettingsBtnLabel">API / AI 設定</span>
         </button>
 
+        <!-- EMA/SMA Support & Resistance Respect Scanner Trigger -->
+        <button type="button" class="tool-btn" id="maRespectBtn" title="EMA/SMA 支撐壓力掃描（10-50 週期）">
+          <span class="tool-icon">📐</span>
+          <span id="maRespectBtnLabel">均線支撐/壓力</span>
+        </button>
+
         <!-- Relative Strength (RS) Benchmark Status Badge -->
         <div class="rs-benchmark-bar" id="rsBenchmarkBar">
           <span class="rs-toggle-pill" id="rsToggleBtn" title="切換底部 RS 副圖 (Toggle RS Pane)"><span class="rs-indicator-dot"></span><span class="rs-label">RS</span></span>
@@ -267,6 +273,31 @@
                   <span class="avwap-table-label">Position:</span>
                   <span class="avwap-table-value" id="avwapTblPos">--</span>
                 </div>
+              </div>
+
+              <!-- EMA/SMA Support & Resistance Respect Scanner Floating Panel -->
+              <div class="ma-respect-panel" id="maRespectPanel" style="display: none;" role="region" aria-label="EMA/SMA 支撐壓力掃描">
+                <div class="ma-respect-header">
+                  <span class="ma-respect-title" id="maRespectTitle">📐 均線支撐 / 壓力排行 (10–50)</span>
+                  <button type="button" class="modal-close ma-respect-close" id="closeMaRespectPanel" aria-label="關閉均線掃描面板">✕</button>
+                </div>
+                <div class="ma-respect-status" id="maRespectStatus" aria-live="polite">點擊「均線支撐/壓力」開始掃描</div>
+                <div class="ma-respect-table-wrap" id="maRespectTableWrap">
+                  <table class="ma-respect-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>均線</th>
+                        <th>角色</th>
+                        <th>有效率</th>
+                        <th>觸碰</th>
+                        <th>SinceFlip</th>
+                      </tr>
+                    </thead>
+                    <tbody id="maRespectResults"></tbody>
+                  </table>
+                </div>
+                <div class="ma-respect-footer" id="maRespectFooter">僅支援 1D / 1W • 點選列可切換主圖虛線</div>
               </div>
             </div>
             <!-- AVWAP Sub-pane (for Sub-pane display mode) -->

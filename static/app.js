@@ -3786,6 +3786,7 @@ function initChart() {
     }
     chart.remove();
     chart = null;
+    _maRespectPriceLine = null;
   }
   if (rsChart) {
     rsChart.remove();
@@ -4529,6 +4530,10 @@ function switchSymbol(symbol) {
   } catch (e) { console.error("[switchSymbol] removePriceLines 失敗", e); }
 
   try {
+    clearMaRespectOverlayLine();
+  } catch (e) {}
+
+  try {
     restorePriceLinesForSymbol(symbol);
   } catch (e) { console.error("[switchSymbol] restorePriceLines 失敗", e); }
 
@@ -4615,6 +4620,7 @@ function switchSymbol(symbol) {
 function switchChartEngine(engineMode) {
   currentEngine = engineMode;
   safeSetStorage("tv_chart_engine", engineMode);
+  clearMaRespectOverlayLine();
   disposeSubPane(2);
   disposeSubPane(3);
   disposeSubPane(4);
@@ -5431,6 +5437,10 @@ function renderChartData(bars, options) {
     }
     updateRsPane(bars, benchmarkRawBars);
     calcAndRenderAvwap();
+    var mrPanelEl = document.getElementById("maRespectPanel");
+    if (mrPanelEl && mrPanelEl.style.display !== "none" && mrPanelEl.style.display !== "") {
+      runMaRespectScan();
+    }
   }
 
   var lastBar = bars[bars.length - 1];
@@ -7067,9 +7077,17 @@ function applyDateRange(range) {
   if (targetTf !== activeTimeframe) {
     userChangedTimeframe = true;
     activeTimeframe = targetTf;
+    clearMaRespectOverlayLine();
     var tfButtons = document.querySelectorAll ? document.querySelectorAll(".tf-btn") : [];
     for (var i = 0; i < tfButtons.length; i++) {
       tfButtons[i].classList.toggle("active", tfButtons[i].getAttribute("data-tf") === targetTf);
+    }
+    var mrPanelEl = document.getElementById("maRespectPanel");
+    if (mrPanelEl && mrPanelEl.style.display !== "none" && mrPanelEl.style.display !== "") {
+      var upTf = String(activeTimeframe || "").toUpperCase();
+      if (upTf !== "1D" && upTf !== "1W") {
+        runMaRespectScan();
+      }
     }
     loadHistory(activeSymbol).then(function() {
       clampAndSetVisibleRange(range);
@@ -9147,6 +9165,189 @@ function handleSaveAiRouting() {
   });
 }
 
+// ==========================================================================
+// EMA/SMA Support & Resistance Respect Scanner UI (Stage 2)
+// ==========================================================================
+
+var _maRespectPriceLine = null;
+
+function clearMaRespectOverlayLine() {
+  if (_maRespectPriceLine && candleSeries && typeof candleSeries.removePriceLine === "function") {
+    try {
+      candleSeries.removePriceLine(_maRespectPriceLine);
+    } catch (e) {}
+  }
+  _maRespectPriceLine = null;
+}
+
+function overlayMaRespectLine(candidate) {
+  clearMaRespectOverlayLine();
+  if (!candidate || typeof candidate.lastMaValue !== "number" || !isFinite(candidate.lastMaValue)) {
+    return null;
+  }
+  if (!candleSeries || typeof candleSeries.createPriceLine !== "function") {
+    return null;
+  }
+  var lw = (typeof window !== "undefined" && window.LightweightCharts) ||
+           (typeof LightweightCharts !== "undefined" ? LightweightCharts : null);
+  var dashedStyle = (lw && lw.LineStyle && lw.LineStyle.Dashed !== undefined) ? lw.LineStyle.Dashed : 2;
+  var isSupport = candidate.trend === "above";
+  var color = isSupport ? "#26a69a" : "#ef5350";
+  var maLabel = String(candidate.maType || "MA") + String(candidate.period != null ? candidate.period : "");
+  var lineTitle = maLabel + " " + (isSupport ? "Support" : "Resistance");
+  _maRespectPriceLine = candleSeries.createPriceLine({
+    price: candidate.lastMaValue,
+    color: color,
+    lineWidth: 2,
+    lineStyle: dashedStyle,
+    axisLabelVisible: true,
+    title: lineTitle
+  });
+  return _maRespectPriceLine;
+}
+
+function renderMaRespectResults(results) {
+  var resultsEl = document.getElementById("maRespectResults");
+  var tableWrapEl = document.getElementById("maRespectTableWrap");
+  if (!resultsEl) return;
+  clearNodeChildrenSafe(resultsEl);
+
+  var list = Array.isArray(results) ? results : [];
+  if (tableWrapEl) {
+    tableWrapEl.style.display = list.length > 0 ? "block" : "none";
+  }
+
+  for (var i = 0; i < list.length; i++) {
+    (function(cand, idx) {
+      var tr = document.createElement("tr");
+      tr.className = "ma-respect-row" + (idx === 0 ? " active" : "");
+
+      var tdRank = document.createElement("td");
+      tdRank.textContent = String(idx + 1);
+
+      var tdMa = document.createElement("td");
+      var maLabel = String(cand.maType || "") + String(cand.period != null ? cand.period : "");
+      tdMa.textContent = maLabel;
+
+      var tdRole = document.createElement("td");
+      var roleBadge = document.createElement("span");
+      var isSup = cand.trend === "above";
+      roleBadge.className = "ma-respect-role-badge " + (isSup ? "role-support" : "role-resistance");
+      roleBadge.textContent = isSup ? "支撐" : "壓力";
+      tdRole.appendChild(roleBadge);
+
+      var tdScore = document.createElement("td");
+      var scorePct = typeof cand.score === "number" && isFinite(cand.score) ? (cand.score * 100).toFixed(1) + "%" : "--";
+      tdScore.textContent = scorePct;
+
+      var tdTouches = document.createElement("td");
+      tdTouches.textContent = String(cand.bounces != null ? cand.bounces : 0) + "/" + String(cand.touches != null ? cand.touches : 0);
+
+      var tdFlip = document.createElement("td");
+      var flipBars = cand.regimeBars != null ? cand.regimeBars : (cand.lookbackBars != null ? cand.lookbackBars : 0);
+      tdFlip.textContent = String(flipBars) + " 根";
+
+      tr.appendChild(tdRank);
+      tr.appendChild(tdMa);
+      tr.appendChild(tdRole);
+      tr.appendChild(tdScore);
+      tr.appendChild(tdTouches);
+      tr.appendChild(tdFlip);
+
+      tr.onclick = function() {
+        var rows = resultsEl.querySelectorAll ? resultsEl.querySelectorAll(".ma-respect-row") : [];
+        for (var rIdx = 0; rIdx < rows.length; rIdx++) {
+          if (rows[rIdx] && rows[rIdx].classList) rows[rIdx].classList.remove("active");
+        }
+        if (tr.classList) tr.classList.add("active");
+        overlayMaRespectLine(cand);
+      };
+
+      resultsEl.appendChild(tr);
+    })(list[i], i);
+  }
+}
+
+function runMaRespectScan() {
+  var statusEl = document.getElementById("maRespectStatus");
+  var resultsEl = document.getElementById("maRespectResults");
+  var tableWrapEl = document.getElementById("maRespectTableWrap");
+  var tf = String(activeTimeframe || "").toUpperCase();
+
+  if (tf !== "1D" && tf !== "1W") {
+    clearMaRespectOverlayLine();
+    if (resultsEl) clearNodeChildrenSafe(resultsEl);
+    if (tableWrapEl) tableWrapEl.style.display = "none";
+    if (statusEl) statusEl.textContent = "僅支援 1D / 1W（目前週期：" + (tf || "--") + "）";
+    return [];
+  }
+
+  if (!Array.isArray(currentRawBars) || currentRawBars.length < 15) {
+    clearMaRespectOverlayLine();
+    if (resultsEl) clearNodeChildrenSafe(resultsEl);
+    if (tableWrapEl) tableWrapEl.style.display = "none";
+    if (statusEl) statusEl.textContent = "K 棒資料不足（至少需 15 根 1D / 1W K 棒）";
+    return [];
+  }
+
+  var indApi = (typeof window !== "undefined" && window.Indicators) ||
+               (typeof globalThis !== "undefined" && globalThis.Indicators) || null;
+  if (!indApi || typeof indApi.calcMaSupportResistance !== "function") {
+    clearMaRespectOverlayLine();
+    if (statusEl) statusEl.textContent = "指標模組尚未載入";
+    return [];
+  }
+
+  var results = indApi.calcMaSupportResistance(currentRawBars, {
+    minPeriod: 10,
+    maxPeriod: 50,
+    topN: 5
+  });
+
+  if (!Array.isArray(results) || results.length === 0) {
+    clearMaRespectOverlayLine();
+    if (resultsEl) clearNodeChildrenSafe(resultsEl);
+    if (tableWrapEl) tableWrapEl.style.display = "none";
+    if (statusEl) {
+      statusEl.textContent = "找不到符合條件的均線（可能是急漲急跌股，均線沒有被充分測試）";
+    }
+    return [];
+  }
+
+  var topCand = results[0];
+  var symName = typeof getSymbolDisplayName === "function" ? getSymbolDisplayName(activeSymbol) : String(activeSymbol || "");
+  if (statusEl) {
+    statusEl.textContent = symName + " (" + tf + ") • 最佳：" + topCand.maType + topCand.period +
+      "（" + (topCand.trend === "above" ? "支撐" : "壓力") + " " +
+      (Number(topCand.score || 0) * 100).toFixed(1) + "%）";
+  }
+  renderMaRespectResults(results);
+  overlayMaRespectLine(results[0]);
+  return results;
+}
+
+function closeMaRespectPanelHandler() {
+  var panelEl = document.getElementById("maRespectPanel");
+  var btnEl = document.getElementById("maRespectBtn");
+  if (panelEl) panelEl.style.display = "none";
+  if (btnEl && btnEl.classList) btnEl.classList.remove("active");
+  clearMaRespectOverlayLine();
+}
+
+function toggleMaRespectPanel() {
+  var panelEl = document.getElementById("maRespectPanel");
+  var btnEl = document.getElementById("maRespectBtn");
+  if (!panelEl) return;
+  var isVisible = panelEl.style.display !== "none" && panelEl.style.display !== "";
+  if (isVisible) {
+    closeMaRespectPanelHandler();
+  } else {
+    panelEl.style.display = "flex";
+    if (btnEl && btnEl.classList) btnEl.classList.add("active");
+    runMaRespectScan();
+  }
+}
+
 function handleProviderIntegrationAction(providerId, action) {
   if (!providerId || !action) return;
   var keyEl = document.getElementById("apiKeyInput_" + providerId);
@@ -10111,6 +10312,10 @@ function initEventListeners() {
   if (saveAiRoutingEl) saveAiRoutingEl.onclick = handleSaveAiRouting;
   if (openApiFromFundEl) openApiFromFundEl.onclick = openApiSettingsModal;
   if (openApiFromLensEl) openApiFromLensEl.onclick = openApiSettingsModal;
+  var maRespectBtnEl = document.getElementById("maRespectBtn");
+  var closeMaRespectPanelEl = document.getElementById("closeMaRespectPanel");
+  if (maRespectBtnEl) maRespectBtnEl.onclick = toggleMaRespectPanel;
+  if (closeMaRespectPanelEl) closeMaRespectPanelEl.onclick = closeMaRespectPanelHandler;
   if (apiSettingsModalEl) {
     apiSettingsModalEl.onclick = function(e) {
       if (e.target === apiSettingsModalEl) {
@@ -10493,6 +10698,7 @@ function initEventListeners() {
       if (fundamentalsModal) fundamentalsModal.style.display = "none";
       if (aiLensModal) aiLensModal.style.display = "none";
       closeApiSettingsModalHandler();
+      closeMaRespectPanelHandler();
       closeScreenerModal();
       if (typeof closeChatModal === "function") closeChatModal();
       closeHeatmapModalHandler();
@@ -11424,11 +11630,18 @@ function initEventListeners() {
         btn.classList.add("active");
         activeTimeframe = btn.getAttribute("data-tf") || "1D";
         safeSetStorage("tv_active_timeframe", activeTimeframe);
+        clearMaRespectOverlayLine();
+        var maRespectPanelEl = document.getElementById("maRespectPanel");
+        var maRespectOpen = Boolean(maRespectPanelEl && maRespectPanelEl.style.display !== "none" && maRespectPanelEl.style.display !== "");
         if (currentEngine === "C") {
           initTradingViewWidget(activeSymbol);
+          if (maRespectOpen) runMaRespectScan();
         } else {
           loadHistory(activeSymbol);
           loadBenchmarkHistory(rsBenchmarkTag);
+          if (maRespectOpen && activeTimeframe.toUpperCase() !== "1D" && activeTimeframe.toUpperCase() !== "1W") {
+            runMaRespectScan();
+          }
         }
       };
     })(tfButtons[i]);
@@ -11928,6 +12141,12 @@ if (typeof window !== "undefined") {
   window.refreshApiSettingsStatus = refreshApiSettingsStatus;
   window.runScreenerNlParse = runScreenerNlParse;
   window.renderSymbolFreeIntel = renderSymbolFreeIntel;
+  window.runMaRespectScan = runMaRespectScan;
+  window.renderMaRespectResults = renderMaRespectResults;
+  window.overlayMaRespectLine = overlayMaRespectLine;
+  window.clearMaRespectOverlayLine = clearMaRespectOverlayLine;
+  window.toggleMaRespectPanel = toggleMaRespectPanel;
+  window.closeMaRespectPanelHandler = closeMaRespectPanelHandler;
 }
 if (typeof globalThis !== "undefined") {
   globalThis.openApiSettingsModal = openApiSettingsModal;
@@ -11935,6 +12154,12 @@ if (typeof globalThis !== "undefined") {
   globalThis.refreshApiSettingsStatus = refreshApiSettingsStatus;
   globalThis.runScreenerNlParse = runScreenerNlParse;
   globalThis.renderSymbolFreeIntel = renderSymbolFreeIntel;
+  globalThis.runMaRespectScan = runMaRespectScan;
+  globalThis.renderMaRespectResults = renderMaRespectResults;
+  globalThis.overlayMaRespectLine = overlayMaRespectLine;
+  globalThis.clearMaRespectOverlayLine = clearMaRespectOverlayLine;
+  globalThis.toggleMaRespectPanel = toggleMaRespectPanel;
+  globalThis.closeMaRespectPanelHandler = closeMaRespectPanelHandler;
 }
 
 function bootstrap() {
