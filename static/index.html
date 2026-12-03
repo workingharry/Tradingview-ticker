@@ -230,11 +230,11 @@
             <span class="legend-item" id="legendChg">--</span>
             <span class="legend-item">Vol <span class="val" id="legendVol">--</span></span>
             <!-- Live Indicator Readouts -->
-            <span class="legend-indicator ind-ema10" id="legEma10" style="display:none;">EMA10 <span class="val">--</span></span>
-            <span class="legend-indicator ind-ema21" id="legEma21" style="display:none;">EMA21 <span class="val">--</span></span>
-            <span class="legend-indicator ind-ema30" id="legEma30" style="display:none;">EMA30 <span class="val">--</span></span>
-            <span class="legend-indicator ind-sma50" id="legSma50" style="display:none;">SMA50 <span class="val">--</span></span>
-            <span class="legend-indicator ind-sma200" id="legSma200" style="display:none;">SMA200 <span class="val">--</span></span>
+            <span class="legend-indicator ind-ema10" id="legEma10" style="display:none;"><span class="leg-ma-label">EMA10</span> <span class="val">--</span></span>
+            <span class="legend-indicator ind-ema21" id="legEma21" style="display:none;"><span class="leg-ma-label">EMA21</span> <span class="val">--</span></span>
+            <span class="legend-indicator ind-ema30" id="legEma30" style="display:none;"><span class="leg-ma-label">EMA30</span> <span class="val">--</span></span>
+            <span class="legend-indicator ind-sma50" id="legSma50" style="display:none;"><span class="leg-ma-label">SMA50</span> <span class="val">--</span></span>
+            <span class="legend-indicator ind-sma200" id="legSma200" style="display:none;"><span class="leg-ma-label">SMA200</span> <span class="val">--</span></span>
             <span class="legend-indicator ind-vwap" id="legVwap" style="display:none;">VWAP <span class="val">--</span></span>
             <span class="legend-indicator ind-avwap" id="legAvwap">
               <span class="leg-title" id="legAvwapTitle">AVWAP Swing Low 252 5 2 50 hlc3 1</span>
@@ -292,6 +292,7 @@
                         <th>有效率</th>
                         <th>觸碰</th>
                         <th>SinceFlip</th>
+                        <th>操作</th>
                       </tr>
                     </thead>
                     <tbody id="maRespectResults"></tbody>
@@ -454,31 +455,36 @@
         <label class="ind-toggle-row">
           <input type="checkbox" id="chkEma10" checked />
           <span class="color-dot dot-cyan"></span>
-          <span class="ind-name">10 EMA (Fast Momentum)</span>
+          <span class="ind-name">EMA (Fast Momentum)</span>
+          <input type="number" id="numEma10Period" min="2" max="400" step="1" value="10" class="ma-period-input" aria-label="EMA Fast Momentum 週期" />
         </label>
 
         <label class="ind-toggle-row">
           <input type="checkbox" id="chkEma21" checked />
           <span class="color-dot dot-purple"></span>
-          <span class="ind-name">21 EMA (Pullback Support)</span>
+          <span class="ind-name">EMA (Pullback Support)</span>
+          <input type="number" id="numEma21Period" min="2" max="400" step="1" value="21" class="ma-period-input" aria-label="EMA Pullback Support 週期" />
         </label>
 
         <label class="ind-toggle-row">
           <input type="checkbox" id="chkEma30" checked />
           <span class="color-dot dot-amber"></span>
-          <span class="ind-name">30 EMA (Swing Trend Line)</span>
+          <span class="ind-name">EMA (Swing Trend Line)</span>
+          <input type="number" id="numEma30Period" min="2" max="400" step="1" value="30" class="ma-period-input" aria-label="EMA Swing Trend Line 週期" />
         </label>
 
         <label class="ind-toggle-row">
           <input type="checkbox" id="chkSma50" checked />
           <span class="color-dot dot-amber"></span>
-          <span class="ind-name">50 SMA (Institutional Line)</span>
+          <span class="ind-name">SMA (Institutional Line)</span>
+          <input type="number" id="numSma50Period" min="2" max="400" step="1" value="50" class="ma-period-input" aria-label="SMA Institutional Line 週期" />
         </label>
 
         <label class="ind-toggle-row">
           <input type="checkbox" id="chkSma200" checked />
           <span class="color-dot dot-red"></span>
-          <span class="ind-name">200 SMA (Stage 2 Long-Term Trend)</span>
+          <span class="ind-name">SMA (Stage 2 Long-Term Trend)</span>
+          <input type="number" id="numSma200Period" min="2" max="400" step="1" value="200" class="ma-period-input" aria-label="SMA Long-Term Trend 週期" />
         </label>
 
         <label class="ind-toggle-row">

@@ -1211,6 +1211,30 @@ body {
 .ind-toggle-row input[type="checkbox"] {
   cursor: pointer;
 }
+.ma-period-input {
+  margin-left: auto;
+  width: 64px;
+  height: 24px;
+  padding: 2px 6px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-bright);
+  font-size: 12px;
+  font-family: var(--font-mono, monospace);
+  text-align: right;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease;
+}
+.ma-period-input:focus {
+  border-color: var(--accent-blue);
+}
+:root[data-theme="light"] .ma-period-input {
+  background: var(--bg-primary);
+  border-color: var(--border-light);
+  color: var(--text-bright);
+}
 .color-dot {
   width: 10px;
   height: 10px;
@@ -4763,7 +4787,7 @@ body,
   bottom: 20px;
   left: 14px;
   z-index: 16;
-  width: 356px;
+  width: 416px;
   max-width: calc(100% - 28px);
   background: var(--bg-secondary);
   border: 1px solid var(--border-light);
@@ -4866,6 +4890,31 @@ body,
   color: var(--text-dim);
   background: var(--bg-primary);
   border-top: 1px solid var(--border-color);
+}
+
+.ma-respect-insert-btn {
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 600;
+  font-family: var(--font-sans);
+  border-radius: 4px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-tertiary);
+  color: var(--text-bright);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.ma-respect-insert-btn:hover {
+  background: rgba(41, 98, 255, 0.18);
+  border-color: var(--accent-blue);
+}
+
+:root[data-theme="light"] .ma-respect-insert-btn {
+  background: var(--bg-primary);
+  border-color: var(--border-light);
+  color: var(--text-bright);
 }
 
 :root[data-theme="light"] .ma-respect-panel {

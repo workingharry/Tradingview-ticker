@@ -938,9 +938,9 @@ if (typeof globalThis !== "undefined") {
           subObj.lastBar = d.bars[d.bars.length - 1];
           if (window.Indicators && typeof window.Indicators.calcEMA === "function") {
             try {
-              if (subObj.ema21) subObj.ema21.setData(window.Indicators.calcEMA(d.bars, 21));
-              if (subObj.ema30) subObj.ema30.setData(window.Indicators.calcEMA(d.bars, 30));
-              if (subObj.ema200) subObj.ema200.setData(window.Indicators.calcEMA(d.bars, 200));
+              if (subObj.ema21) subObj.ema21.setData(window.Indicators.calcEMA(d.bars, getMaPeriod("ema21Period", 21)));
+              if (subObj.ema30) subObj.ema30.setData(window.Indicators.calcEMA(d.bars, getMaPeriod("ema30Period", 30)));
+              if (subObj.ema200) subObj.ema200.setData(window.Indicators.calcEMA(d.bars, getMaPeriod("sma200Period", 200)));
             } catch (emaErr) {}
           }
           if (typeof renderSubPaneRs === "function") {
@@ -2098,12 +2098,41 @@ if (typeof globalThis !== "undefined") {
   var userChangedTimeframe = false;
 
 // Indicator Toggle States
+  var MA_PERIOD_SPECS = [
+    { key: "ema10Period", inputId: "numEma10Period", legId: "legEma10", prefix: "EMA", def: 10 },
+    { key: "ema21Period", inputId: "numEma21Period", legId: "legEma21", prefix: "EMA", def: 21 },
+    { key: "ema30Period", inputId: "numEma30Period", legId: "legEma30", prefix: "EMA", def: 30 },
+    { key: "sma50Period", inputId: "numSma50Period", legId: "legSma50", prefix: "SMA", def: 50 },
+    { key: "sma200Period", inputId: "numSma200Period", legId: "legSma200", prefix: "SMA", def: 200 }
+  ];
+
+  function clampMaPeriod(val, fallback) {
+    var fb = (typeof fallback === "number" && isFinite(fallback)) ? Math.round(fallback) : 10;
+    var n = parseInt(val, 10);
+    if (isNaN(n) || !isFinite(n)) return fb;
+    if (n < 2) return 2;
+    if (n > 400) return 400;
+    return n;
+  }
+
+  function getMaPeriod(configKey, fallback) {
+    var raw = (typeof indicatorConfig !== "undefined" && indicatorConfig && indicatorConfig[configKey] !== undefined)
+      ? indicatorConfig[configKey]
+      : fallback;
+    return clampMaPeriod(raw, fallback);
+  }
+
   var defaultIndicatorConfig = {
     ema10: true,
     ema21: true,
     ema30: true,
     sma50: true,
     sma200: true,
+    ema10Period: 10,
+    ema21Period: 21,
+    ema30Period: 30,
+    sma50Period: 50,
+    sma200Period: 200,
     volSma: true,
     bollinger: false,
     rsLine: true,
@@ -2152,6 +2181,10 @@ if (typeof globalThis !== "undefined") {
       if (defaultIndicatorConfig.hasOwnProperty(k)) {
         merged[k] = (saved && saved[k] !== undefined) ? saved[k] : defaultIndicatorConfig[k];
       }
+    }
+    for (var i = 0; i < MA_PERIOD_SPECS.length; i++) {
+      var spec = MA_PERIOD_SPECS[i];
+      merged[spec.key] = clampMaPeriod(merged[spec.key], spec.def);
     }
     return merged;
   }
@@ -2235,6 +2268,10 @@ if (typeof globalThis !== "undefined") {
         if (p.indicatorConfig && typeof p.indicatorConfig === "object") {
           for (var k in defaultIndicatorConfig) {
             if (p.indicatorConfig[k] !== undefined) indicatorConfig[k] = p.indicatorConfig[k];
+          }
+          for (var mi = 0; mi < MA_PERIOD_SPECS.length; mi++) {
+            var mSpec = MA_PERIOD_SPECS[mi];
+            indicatorConfig[mSpec.key] = clampMaPeriod(indicatorConfig[mSpec.key], mSpec.def);
           }
           safeSetStorage("tv_indicator_config", JSON.stringify(indicatorConfig));
           needsRefresh = true;
@@ -3631,15 +3668,15 @@ function _runLiveIndicatorsUpdate() {
   try {
     if (window.Indicators && currentRawBars.length > 0) {
       if (ema10Series && indicatorConfig.ema10) {
-        var e10 = window.Indicators.calcEMA(currentRawBars, 10);
+        var e10 = window.Indicators.calcEMA(currentRawBars, getMaPeriod("ema10Period", 10));
         if (e10.length > 0) ema10Series.update(e10[e10.length - 1]);
       }
       if (ema21Series && indicatorConfig.ema21) {
-        var e21 = window.Indicators.calcEMA(currentRawBars, 21);
+        var e21 = window.Indicators.calcEMA(currentRawBars, getMaPeriod("ema21Period", 21));
         if (e21.length > 0) ema21Series.update(e21[e21.length - 1]);
       }
       if (ema30Series && indicatorConfig.ema30) {
-        var e30 = window.Indicators.calcEMA(currentRawBars, 30);
+        var e30 = window.Indicators.calcEMA(currentRawBars, getMaPeriod("ema30Period", 30));
         if (e30.length > 0) ema30Series.update(e30[e30.length - 1]);
       }
       if (vwapSeries && indicatorConfig.vwap && window.Indicators.calcVWAP) {
@@ -3647,11 +3684,11 @@ function _runLiveIndicatorsUpdate() {
         if (vw.length > 0) vwapSeries.update(vw[vw.length - 1]);
       }
       if (sma50Series && indicatorConfig.sma50) {
-        var s50 = window.Indicators.calcSMA(currentRawBars, 50);
+        var s50 = window.Indicators.calcSMA(currentRawBars, getMaPeriod("sma50Period", 50));
         if (s50.length > 0) sma50Series.update(s50[s50.length - 1]);
       }
       if (sma200Series && indicatorConfig.sma200) {
-        var s200 = window.Indicators.calcSMA(currentRawBars, 200);
+        var s200 = window.Indicators.calcSMA(currentRawBars, getMaPeriod("sma200Period", 200));
         if (s200.length > 0) sma200Series.update(s200[s200.length - 1]);
       }
       if (volSmaSeries && indicatorConfig.volSma) {
@@ -3787,6 +3824,7 @@ function initChart() {
     chart.remove();
     chart = null;
     _maRespectPriceLine = null;
+    _maRespectOverlaySeries = null;
   }
   if (rsChart) {
     rsChart.remove();
@@ -3883,7 +3921,7 @@ function initChart() {
   ema10Series = chart.addLineSeries({
     color: "#00e5ff",
     lineWidth: 1,
-    title: "EMA 10",
+    title: "EMA " + getMaPeriod("ema10Period", 10),
     priceLineVisible: false,
     lastValueVisible: false
   });
@@ -3891,7 +3929,7 @@ function initChart() {
   ema21Series = chart.addLineSeries({
     color: "#a855f7",
     lineWidth: 1,
-    title: "EMA 21",
+    title: "EMA " + getMaPeriod("ema21Period", 21),
     priceLineVisible: false,
     lastValueVisible: false
   });
@@ -3899,7 +3937,7 @@ function initChart() {
   ema30Series = chart.addLineSeries({
     color: "#eab308",
     lineWidth: 1,
-    title: "EMA 30",
+    title: "EMA " + getMaPeriod("ema30Period", 30),
     priceLineVisible: false,
     lastValueVisible: false
   });
@@ -3915,7 +3953,7 @@ function initChart() {
   sma50Series = chart.addLineSeries({
     color: "#f59e0b",
     lineWidth: 2,
-    title: "SMA 50",
+    title: "SMA " + getMaPeriod("sma50Period", 50),
     priceLineVisible: false,
     lastValueVisible: false
   });
@@ -3923,7 +3961,7 @@ function initChart() {
   sma200Series = chart.addLineSeries({
     color: "#ef4444",
     lineWidth: 2,
-    title: "SMA 200",
+    title: "SMA " + getMaPeriod("sma200Period", 200),
     priceLineVisible: false,
     lastValueVisible: false
   });
@@ -4531,6 +4569,7 @@ function switchSymbol(symbol) {
 
   try {
     clearMaRespectOverlayLine();
+    clearMaRespectOverlaySeries();
   } catch (e) {}
 
   try {
@@ -4621,6 +4660,7 @@ function switchChartEngine(engineMode) {
   currentEngine = engineMode;
   safeSetStorage("tv_chart_engine", engineMode);
   clearMaRespectOverlayLine();
+  clearMaRespectOverlaySeries();
   disposeSubPane(2);
   disposeSubPane(3);
   disposeSubPane(4);
@@ -5408,23 +5448,45 @@ function renderChartData(bars, options) {
   volumeSeries.setData(volumeData);
 
   if (window.Indicators) {
-    var ema10 = window.Indicators.calcEMA(bars, 10);
-    var ema21 = window.Indicators.calcEMA(bars, 21);
-    var ema30 = window.Indicators.calcEMA(bars, 30);
-    var sma50 = window.Indicators.calcSMA(bars, 50);
-    var sma200 = window.Indicators.calcSMA(bars, 200);
+    var pEma10 = getMaPeriod("ema10Period", 10);
+    var pEma21 = getMaPeriod("ema21Period", 21);
+    var pEma30 = getMaPeriod("ema30Period", 30);
+    var pSma50 = getMaPeriod("sma50Period", 50);
+    var pSma200 = getMaPeriod("sma200Period", 200);
+
+    var ema10 = window.Indicators.calcEMA(bars, pEma10);
+    var ema21 = window.Indicators.calcEMA(bars, pEma21);
+    var ema30 = window.Indicators.calcEMA(bars, pEma30);
+    var sma50 = window.Indicators.calcSMA(bars, pSma50);
+    var sma200 = window.Indicators.calcSMA(bars, pSma200);
     var volSma = window.Indicators.calcVolumeSMA(bars, 50);
     var bb = window.Indicators.calcBollingerBands(bars, 20, 2);
 
-    if (ema10Series) ema10Series.setData(ema10);
-    if (ema21Series) ema21Series.setData(ema21);
-    if (ema30Series) ema30Series.setData(ema30);
+    if (ema10Series) {
+      if (typeof ema10Series.applyOptions === "function") ema10Series.applyOptions({ title: "EMA " + pEma10 });
+      ema10Series.setData(ema10);
+    }
+    if (ema21Series) {
+      if (typeof ema21Series.applyOptions === "function") ema21Series.applyOptions({ title: "EMA " + pEma21 });
+      ema21Series.setData(ema21);
+    }
+    if (ema30Series) {
+      if (typeof ema30Series.applyOptions === "function") ema30Series.applyOptions({ title: "EMA " + pEma30 });
+      ema30Series.setData(ema30);
+    }
     if (vwapSeries && window.Indicators.calcVWAP) {
       var vwapData = window.Indicators.calcVWAP(bars, { timeframe: activeTimeframe, symbol: activeSymbol });
       vwapSeries.setData(vwapData);
     }
-    if (sma50Series) sma50Series.setData(sma50);
-    if (sma200Series) sma200Series.setData(sma200);
+    if (sma50Series) {
+      if (typeof sma50Series.applyOptions === "function") sma50Series.applyOptions({ title: "SMA " + pSma50 });
+      sma50Series.setData(sma50);
+    }
+    if (sma200Series) {
+      if (typeof sma200Series.applyOptions === "function") sma200Series.applyOptions({ title: "SMA " + pSma200 });
+      sma200Series.setData(sma200);
+    }
+    if (typeof syncMaPeriodDisplayLabels === "function") syncMaPeriodDisplayLabels();
     if (volSmaSeries) volSmaSeries.setData(volSma);
     if (bbUpperSeries) bbUpperSeries.setData(bb.upper);
     if (bbLowerSeries) bbLowerSeries.setData(bb.lower);
@@ -5748,15 +5810,15 @@ function _renderLiveMainBar(liveBar) {
 
   if (window.Indicators && currentRawBars.length > 0) {
     if (ema10Series && indicatorConfig.ema10) {
-      var e10 = window.Indicators.calcEMA(currentRawBars, 10);
+      var e10 = window.Indicators.calcEMA(currentRawBars, getMaPeriod("ema10Period", 10));
       if (e10.length > 0) ema10Series.update(e10[e10.length - 1]);
     }
     if (ema21Series && indicatorConfig.ema21) {
-      var e21 = window.Indicators.calcEMA(currentRawBars, 21);
+      var e21 = window.Indicators.calcEMA(currentRawBars, getMaPeriod("ema21Period", 21));
       if (e21.length > 0) ema21Series.update(e21[e21.length - 1]);
     }
     if (ema30Series && indicatorConfig.ema30) {
-      var e30 = window.Indicators.calcEMA(currentRawBars, 30);
+      var e30 = window.Indicators.calcEMA(currentRawBars, getMaPeriod("ema30Period", 30));
       if (e30.length > 0) ema30Series.update(e30[e30.length - 1]);
     }
     if (vwapSeries && indicatorConfig.vwap && window.Indicators.calcVWAP) {
@@ -5764,11 +5826,11 @@ function _renderLiveMainBar(liveBar) {
       if (vw.length > 0) vwapSeries.update(vw[vw.length - 1]);
     }
     if (sma50Series && indicatorConfig.sma50) {
-      var s50 = window.Indicators.calcSMA(currentRawBars, 50);
+      var s50 = window.Indicators.calcSMA(currentRawBars, getMaPeriod("sma50Period", 50));
       if (s50.length > 0) sma50Series.update(s50[s50.length - 1]);
     }
     if (sma200Series && indicatorConfig.sma200) {
-      var s200 = window.Indicators.calcSMA(currentRawBars, 200);
+      var s200 = window.Indicators.calcSMA(currentRawBars, getMaPeriod("sma200Period", 200));
       if (s200.length > 0) sma200Series.update(s200[s200.length - 1]);
     }
     if (volSmaSeries && indicatorConfig.volSma) {
@@ -7078,6 +7140,7 @@ function applyDateRange(range) {
     userChangedTimeframe = true;
     activeTimeframe = targetTf;
     clearMaRespectOverlayLine();
+    clearMaRespectOverlaySeries();
     var tfButtons = document.querySelectorAll ? document.querySelectorAll(".tf-btn") : [];
     for (var i = 0; i < tfButtons.length; i++) {
       tfButtons[i].classList.toggle("active", tfButtons[i].getAttribute("data-tf") === targetTf);
@@ -9170,6 +9233,7 @@ function handleSaveAiRouting() {
 // ==========================================================================
 
 var _maRespectPriceLine = null;
+var _maRespectOverlaySeries = null;
 
 function clearMaRespectOverlayLine() {
   if (_maRespectPriceLine && candleSeries && typeof candleSeries.removePriceLine === "function") {
@@ -9178,6 +9242,57 @@ function clearMaRespectOverlayLine() {
     } catch (e) {}
   }
   _maRespectPriceLine = null;
+}
+
+function clearMaRespectOverlaySeries() {
+  if (_maRespectOverlaySeries && chart && typeof chart.removeSeries === "function") {
+    try {
+      chart.removeSeries(_maRespectOverlaySeries);
+    } catch (e) {}
+  }
+  _maRespectOverlaySeries = null;
+}
+
+function insertMaRespectOverlaySeries(candidate) {
+  clearMaRespectOverlaySeries();
+  if (!candidate || !chart || typeof chart.addLineSeries !== "function") {
+    return null;
+  }
+  if (!Array.isArray(currentRawBars) || currentRawBars.length === 0) {
+    return null;
+  }
+  var indApi = (typeof window !== "undefined" && window.Indicators) ||
+               (typeof globalThis !== "undefined" && globalThis.Indicators) || null;
+  if (!indApi) return null;
+
+  var period = parseInt(candidate.period, 10);
+  if (isNaN(period) || !isFinite(period) || period <= 0) return null;
+  var maType = String(candidate.maType || "EMA").toUpperCase();
+  var calcFn = (maType === "SMA") ? indApi.calcSMA : indApi.calcEMA;
+  if (typeof calcFn !== "function") return null;
+
+  var lineData = calcFn(currentRawBars, period);
+  if (!Array.isArray(lineData) || lineData.length === 0) return null;
+
+  var isSupport = candidate.trend === "above";
+  var color = isSupport ? "#26a69a" : "#ef5350";
+  var lw = (typeof window !== "undefined" && window.LightweightCharts) ||
+           (typeof LightweightCharts !== "undefined" ? LightweightCharts : null);
+  var solidStyle = (lw && lw.LineStyle && lw.LineStyle.Solid !== undefined) ? lw.LineStyle.Solid : 0;
+  var title = maType + String(period) + " (Respect)";
+
+  _maRespectOverlaySeries = chart.addLineSeries({
+    color: color,
+    lineWidth: 2,
+    lineStyle: solidStyle,
+    title: title,
+    priceLineVisible: false,
+    lastValueVisible: true
+  });
+  if (_maRespectOverlaySeries && typeof _maRespectOverlaySeries.setData === "function") {
+    _maRespectOverlaySeries.setData(lineData);
+  }
+  return _maRespectOverlaySeries;
 }
 
 function overlayMaRespectLine(candidate) {
@@ -9247,12 +9362,30 @@ function renderMaRespectResults(results) {
       var flipBars = cand.regimeBars != null ? cand.regimeBars : (cand.lookbackBars != null ? cand.lookbackBars : 0);
       tdFlip.textContent = String(flipBars) + " 根";
 
+      var tdAction = document.createElement("td");
+      var insertBtn = document.createElement("button");
+      insertBtn.type = "button";
+      insertBtn.className = "ma-respect-insert-btn";
+      insertBtn.textContent = "插入圖表";
+      insertBtn.title = "將完整歷史均線插入主圖疊加";
+      insertBtn.onclick = function(e) {
+        if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+        var rows = resultsEl.querySelectorAll ? resultsEl.querySelectorAll(".ma-respect-row") : [];
+        for (var rIdx = 0; rIdx < rows.length; rIdx++) {
+          if (rows[rIdx] && rows[rIdx].classList) rows[rIdx].classList.remove("active");
+        }
+        if (tr.classList) tr.classList.add("active");
+        insertMaRespectOverlaySeries(cand);
+      };
+      tdAction.appendChild(insertBtn);
+
       tr.appendChild(tdRank);
       tr.appendChild(tdMa);
       tr.appendChild(tdRole);
       tr.appendChild(tdScore);
       tr.appendChild(tdTouches);
       tr.appendChild(tdFlip);
+      tr.appendChild(tdAction);
 
       tr.onclick = function() {
         var rows = resultsEl.querySelectorAll ? resultsEl.querySelectorAll(".ma-respect-row") : [];
@@ -9276,6 +9409,7 @@ function runMaRespectScan() {
 
   if (tf !== "1D" && tf !== "1W") {
     clearMaRespectOverlayLine();
+    clearMaRespectOverlaySeries();
     if (resultsEl) clearNodeChildrenSafe(resultsEl);
     if (tableWrapEl) tableWrapEl.style.display = "none";
     if (statusEl) statusEl.textContent = "僅支援 1D / 1W（目前週期：" + (tf || "--") + "）";
@@ -9332,6 +9466,7 @@ function closeMaRespectPanelHandler() {
   if (panelEl) panelEl.style.display = "none";
   if (btnEl && btnEl.classList) btnEl.classList.remove("active");
   clearMaRespectOverlayLine();
+  clearMaRespectOverlaySeries();
 }
 
 function toggleMaRespectPanel() {
@@ -10015,6 +10150,20 @@ function renderHeatmap() {
   }
 }
 
+function syncMaPeriodDisplayLabels() {
+  for (var i = 0; i < MA_PERIOD_SPECS.length; i++) {
+    var spec = MA_PERIOD_SPECS[i];
+    var period = getMaPeriod(spec.key, spec.def);
+    var legEl = document.getElementById(spec.legId);
+    if (legEl) {
+      var lblEl = legEl.querySelector ? legEl.querySelector(".leg-ma-label") : null;
+      if (lblEl) lblEl.textContent = spec.prefix + String(period);
+    }
+    var numEl = document.getElementById(spec.inputId);
+    if (numEl) numEl.value = String(period);
+  }
+}
+
 function syncIndicatorCheckboxes() {
   var checkMap = {
     chkEma10: indicatorConfig.ema10,
@@ -10038,6 +10187,7 @@ function syncIndicatorCheckboxes() {
     var cel = document.getElementById(cid);
     if (cel) cel.checked = Boolean(checkMap[cid]);
   }
+  syncMaPeriodDisplayLabels();
   var bm = document.getElementById("btnModeMansfield");
   var bd = document.getElementById("btnModeDeepvue");
   if (bm && bd) {
@@ -11631,6 +11781,7 @@ function initEventListeners() {
         activeTimeframe = btn.getAttribute("data-tf") || "1D";
         safeSetStorage("tv_active_timeframe", activeTimeframe);
         clearMaRespectOverlayLine();
+        clearMaRespectOverlaySeries();
         var maRespectPanelEl = document.getElementById("maRespectPanel");
         var maRespectOpen = Boolean(maRespectPanelEl && maRespectPanelEl.style.display !== "none" && maRespectPanelEl.style.display !== "");
         if (currentEngine === "C") {
@@ -11788,6 +11939,40 @@ function initEventListeners() {
   if (chkEma21) chkEma21.onchange = function(e) { indicatorConfig.ema21 = e.target.checked; saveIndicatorConfig(); applyIndicatorVisibilities(); };
   var chkEma30 = document.getElementById("chkEma30");
   if (chkEma30) chkEma30.onchange = function(e) { indicatorConfig.ema30 = e.target.checked; saveIndicatorConfig(); applyIndicatorVisibilities(); };
+
+  function applyMaPeriodInput(spec, rawVal, targetEl) {
+    var clamped = clampMaPeriod(rawVal, spec.def);
+    if (targetEl) targetEl.value = String(clamped);
+    indicatorConfig[spec.key] = clamped;
+    saveIndicatorConfig();
+    syncMaPeriodDisplayLabels();
+    if (Array.isArray(currentRawBars) && currentRawBars.length > 0 && currentEngine !== "C") {
+      renderChartDataKeepView(currentRawBars, currentRawBars.length);
+    }
+    for (var spIdx = 2; spIdx <= 4; spIdx++) {
+      var subObj = subCharts[spIdx];
+      if (subObj && Array.isArray(subObj.bars) && subObj.bars.length > 0 && window.Indicators && typeof window.Indicators.calcEMA === "function") {
+        try {
+          if (subObj.ema21) subObj.ema21.setData(window.Indicators.calcEMA(subObj.bars, getMaPeriod("ema21Period", 21)));
+          if (subObj.ema30) subObj.ema30.setData(window.Indicators.calcEMA(subObj.bars, getMaPeriod("ema30Period", 30)));
+          if (subObj.ema200) subObj.ema200.setData(window.Indicators.calcEMA(subObj.bars, getMaPeriod("sma200Period", 200)));
+        } catch (subErr) {}
+      }
+    }
+  }
+  for (var mpi = 0; mpi < MA_PERIOD_SPECS.length; mpi++) {
+    (function(spec) {
+      var numEl = document.getElementById(spec.inputId);
+      if (!numEl) return;
+      numEl.onclick = function(e) {
+        if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+      };
+      numEl.onchange = function(e) {
+        var raw = (e && e.target && e.target.value !== undefined) ? e.target.value : numEl.value;
+        applyMaPeriodInput(spec, raw, numEl);
+      };
+    })(MA_PERIOD_SPECS[mpi]);
+  }
   var chkVwap = document.getElementById("chkVwap");
   if (chkVwap) chkVwap.onchange = function(e) { indicatorConfig.vwap = e.target.checked; saveIndicatorConfig(); applyIndicatorVisibilities(); };
   var chkAvwap = document.getElementById("chkAvwap");
@@ -12145,8 +12330,15 @@ if (typeof window !== "undefined") {
   window.renderMaRespectResults = renderMaRespectResults;
   window.overlayMaRespectLine = overlayMaRespectLine;
   window.clearMaRespectOverlayLine = clearMaRespectOverlayLine;
+  window.insertMaRespectOverlaySeries = insertMaRespectOverlaySeries;
+  window.clearMaRespectOverlaySeries = clearMaRespectOverlaySeries;
   window.toggleMaRespectPanel = toggleMaRespectPanel;
   window.closeMaRespectPanelHandler = closeMaRespectPanelHandler;
+  window.loadSavedIndicatorConfig = loadSavedIndicatorConfig;
+  window.clampMaPeriod = clampMaPeriod;
+  window.getMaPeriod = getMaPeriod;
+  window.syncIndicatorCheckboxes = syncIndicatorCheckboxes;
+  window.syncMaPeriodDisplayLabels = syncMaPeriodDisplayLabels;
 }
 if (typeof globalThis !== "undefined") {
   globalThis.openApiSettingsModal = openApiSettingsModal;
@@ -12158,8 +12350,15 @@ if (typeof globalThis !== "undefined") {
   globalThis.renderMaRespectResults = renderMaRespectResults;
   globalThis.overlayMaRespectLine = overlayMaRespectLine;
   globalThis.clearMaRespectOverlayLine = clearMaRespectOverlayLine;
+  globalThis.insertMaRespectOverlaySeries = insertMaRespectOverlaySeries;
+  globalThis.clearMaRespectOverlaySeries = clearMaRespectOverlaySeries;
   globalThis.toggleMaRespectPanel = toggleMaRespectPanel;
   globalThis.closeMaRespectPanelHandler = closeMaRespectPanelHandler;
+  globalThis.loadSavedIndicatorConfig = loadSavedIndicatorConfig;
+  globalThis.clampMaPeriod = clampMaPeriod;
+  globalThis.getMaPeriod = getMaPeriod;
+  globalThis.syncIndicatorCheckboxes = syncIndicatorCheckboxes;
+  globalThis.syncMaPeriodDisplayLabels = syncMaPeriodDisplayLabels;
 }
 
 function bootstrap() {

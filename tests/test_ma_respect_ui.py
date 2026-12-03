@@ -85,7 +85,12 @@ def _run_node_ma_probe(scenario_js: str) -> dict:
           if (i !== -1) this.children.splice(i, 1);
           return child;
         },
-        querySelector: function() { return null; },
+        querySelector: function(sel) {
+          if (sel === ".leg-ma-label") {
+            return this._legLabel || null;
+          }
+          return null;
+        },
         querySelectorAll: function(sel) {
           if (sel === ".ma-respect-row") {
             return this.children.filter(c => String(c.className || "").includes("ma-respect-row"));
@@ -94,6 +99,25 @@ def _run_node_ma_probe(scenario_js: str) -> dict:
         },
         addEventListener: function() {},
         focus: function() {},
+        getContext: function() {
+          return {
+            clearRect: function() {},
+            save: function() {},
+            restore: function() {},
+            beginPath: function() {},
+            closePath: function() {},
+            moveTo: function() {},
+            lineTo: function() {},
+            stroke: function() {},
+            fill: function() {},
+            fillRect: function() {},
+            strokeRect: function() {},
+            setLineDash: function() {},
+            fillText: function() {},
+            measureText: function() { return { width: 0 }; }
+          };
+        },
+        getBoundingClientRect: function() { return { top: 0, left: 0, width: 800, height: 400 }; },
         get firstChild() {
           return this.children.length > 0 ? this.children[0] : null;
         },
@@ -124,11 +148,58 @@ def _run_node_ma_probe(scenario_js: str) -> dict:
     // Initialize default hidden panel state matching static/index.html
     getEl("maRespectPanel").style.display = "none";
 
+    // Initialize legend label spans inside #legEma10..#legSma200
+    ["legEma10", "legEma21", "legEma30", "legSma50", "legSma200"].forEach((legId) => {
+      const leg = getEl(legId);
+      const lbl = makeTrapEl("");
+      lbl.className = "leg-ma-label";
+      leg._legLabel = lbl;
+      leg.appendChild(lbl);
+    });
+
     const createdPriceLines = [];
     const removedPriceLines = [];
     let priceLineSeq = 0;
 
+    const addedOverlaySeries = [];
+    const removedOverlaySeries = [];
+    let overlaySeriesSeq = 0;
+
+    function makeMockLineSeries(opts) {
+      const handle = {
+        _id: ++overlaySeriesSeq,
+        opts: Object.assign({}, opts || {}),
+        _data: [],
+        _updates: [],
+        setData: function(d) { this._data = Array.isArray(d) ? d.slice() : []; },
+        update: function(pt) { this._updates.push(pt); },
+        applyOptions: function(o) { Object.assign(this.opts, o || {}); }
+      };
+      return handle;
+    }
+
+    const mockChart = {
+      addLineSeries: function(opts) {
+        const s = makeMockLineSeries(opts);
+        addedOverlaySeries.push(s);
+        return s;
+      },
+      removeSeries: function(s) {
+        removedOverlaySeries.push(s);
+      },
+      timeScale: function() {
+        return {
+          getVisibleLogicalRange: function() { return null; },
+          setVisibleLogicalRange: function() {},
+          fitContent: function() {}
+        };
+      }
+    };
+
     const mockCandleSeries = {
+      setData: function() {},
+      setMarkers: function() {},
+      priceToCoordinate: function() { return 100; },
       createPriceLine: function(opts) {
         const handle = { _id: ++priceLineSeq, opts: Object.assign({}, opts) };
         createdPriceLines.push(handle);
@@ -137,6 +208,14 @@ def _run_node_ma_probe(scenario_js: str) -> dict:
       removePriceLine: function(handle) {
         removedPriceLines.push(handle);
       }
+    };
+
+    const storageData = {};
+    const mockLocalStorage = {
+      _data: storageData,
+      getItem: function(k) { return Object.prototype.hasOwnProperty.call(storageData, k) ? storageData[k] : null; },
+      setItem: function(k, v) { storageData[k] = String(v); },
+      removeItem: function(k) { delete storageData[k]; }
     };
 
     const documentObj = {
@@ -186,7 +265,7 @@ def _run_node_ma_probe(scenario_js: str) -> dict:
       removeEventListener: function() {},
       matchMedia: function() { return { matches: false, addEventListener: function() {} }; },
       AbortController: function() { this.signal = {}; this.abort = function() {}; },
-      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      localStorage: mockLocalStorage,
       sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
       fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
       LightweightCharts: {
@@ -200,7 +279,12 @@ def _run_node_ma_probe(scenario_js: str) -> dict:
       requestAnimationFrame: () => 0,
       __createdPriceLines: createdPriceLines,
       __removedPriceLines: removedPriceLines,
+      __addedOverlaySeries: addedOverlaySeries,
+      __removedOverlaySeries: removedOverlaySeries,
+      __makeMockLineSeries: makeMockLineSeries,
+      __mockChart: mockChart,
       __mockCandleSeries: mockCandleSeries,
+      __storageData: storageData,
       __getEl: getEl,
     };
     sandbox.window = sandbox;
@@ -260,6 +344,26 @@ class TestMaRespectUiHtmlAndCss(unittest.TestCase):
         self.assertIsNotNone(panel_match)
         self.assertRegex(panel_match.group(0), r'style="[^"]*display:\s*none')
 
+    def test_html_has_custom_ma_period_inputs_with_defaults_and_insert_column(self):
+        html = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        expected_inputs = (
+            ("numEma10Period", "10"),
+            ("numEma21Period", "21"),
+            ("numEma30Period", "30"),
+            ("numSma50Period", "50"),
+            ("numSma200Period", "200"),
+        )
+        for input_id, default_val in expected_inputs:
+            match = re.search(rf'<input[^>]*id="{input_id}"[^>]*>', html)
+            self.assertIsNotNone(match, msg=f"Missing #{input_id} in static/index.html")
+            tag = match.group(0)
+            self.assertIn('class="ma-period-input"', tag)
+            self.assertIn('min="2"', tag)
+            self.assertIn('max="400"', tag)
+            self.assertIn(f'value="{default_val}"', tag)
+
+        self.assertIn("<th>操作</th>", html)
+
     def test_style_css_defines_dark_and_light_ma_respect_theme_rules(self):
         css = STYLE_CSS_PATH.read_text(encoding="utf-8")
         for selector in (
@@ -269,6 +373,10 @@ class TestMaRespectUiHtmlAndCss(unittest.TestCase):
             ".ma-respect-role-badge.role-support",
             ".ma-respect-role-badge.role-resistance",
             ':root[data-theme="light"] .ma-respect-panel',
+            ".ma-period-input",
+            ':root[data-theme="light"] .ma-period-input',
+            ".ma-respect-insert-btn",
+            ':root[data-theme="light"] .ma-respect-insert-btn',
         ):
             self.assertIn(selector, css)
 
@@ -279,10 +387,13 @@ class TestMaRespectUiStaticAndLifecycle(unittest.TestCase):
         for fn_name in (
             "clearMaRespectOverlayLine",
             "overlayMaRespectLine",
+            "clearMaRespectOverlaySeries",
+            "insertMaRespectOverlaySeries",
             "renderMaRespectResults",
             "runMaRespectScan",
             "closeMaRespectPanelHandler",
             "toggleMaRespectPanel",
+            "syncMaPeriodDisplayLabels",
         ):
             block = _extract_js_function_block(js, fn_name)
             self.assertNotIn(
@@ -297,12 +408,15 @@ class TestMaRespectUiStaticAndLifecycle(unittest.TestCase):
 
         switch_sym_block = _extract_js_function_block(js, "switchSymbol")
         self.assertIn("clearMaRespectOverlayLine()", switch_sym_block)
+        self.assertIn("clearMaRespectOverlaySeries()", switch_sym_block)
 
         switch_eng_block = _extract_js_function_block(js, "switchChartEngine")
         self.assertIn("clearMaRespectOverlayLine()", switch_eng_block)
+        self.assertIn("clearMaRespectOverlaySeries()", switch_eng_block)
 
         apply_range_block = _extract_js_function_block(js, "applyDateRange")
         self.assertIn("clearMaRespectOverlayLine()", apply_range_block)
+        self.assertIn("clearMaRespectOverlaySeries()", apply_range_block)
         self.assertIn("runMaRespectScan()", apply_range_block)
 
 
@@ -473,6 +587,228 @@ class TestMaRespectUiNodeVmBehavior(unittest.TestCase):
 
         self.assertEqual(res["removedAfterClose"], 2)
         self.assertEqual(res["panelDisplayAfterClose"], "none")
+
+    def test_node_vm_load_saved_indicator_config_backward_compatibility(self):
+        scenario = """
+        // Simulate legacy localStorage payload without new *Period keys
+        __storageData["tv_indicator_config"] = JSON.stringify({ ema10: false, sma200: true });
+        const mergedLegacy = loadSavedIndicatorConfig();
+
+        // Simulate out-of-range and invalid saved periods
+        __storageData["tv_indicator_config"] = JSON.stringify({
+          ema10Period: 1,
+          ema21Period: 15,
+          ema30Period: 999,
+          sma50Period: "not-a-number",
+          sma200Period: 250
+        });
+        const mergedClamped = loadSavedIndicatorConfig();
+
+        return { mergedLegacy, mergedClamped };
+        """
+        out = _run_node_ma_probe(scenario)
+        res = out["result"]
+        legacy = res["mergedLegacy"]
+        self.assertFalse(legacy["ema10"])
+        self.assertTrue(legacy["sma200"])
+        self.assertEqual(legacy["ema10Period"], 10)
+        self.assertEqual(legacy["ema21Period"], 21)
+        self.assertEqual(legacy["ema30Period"], 30)
+        self.assertEqual(legacy["sma50Period"], 50)
+        self.assertEqual(legacy["sma200Period"], 200)
+
+        clamped = res["mergedClamped"]
+        self.assertEqual(clamped["ema10Period"], 2)
+        self.assertEqual(clamped["ema21Period"], 15)
+        self.assertEqual(clamped["ema30Period"], 400)
+        self.assertEqual(clamped["sma50Period"], 50)
+        self.assertEqual(clamped["sma200Period"], 250)
+
+    def test_node_vm_period_input_onchange_clamps_and_calls_calc_with_new_periods(self):
+        scenario = """
+        chart = __mockChart;
+        candleSeries = __mockCandleSeries;
+        volumeSeries = __makeMockLineSeries();
+        ema10Series = __makeMockLineSeries({ title: "EMA 10" });
+        ema21Series = __makeMockLineSeries({ title: "EMA 21" });
+        ema30Series = __makeMockLineSeries({ title: "EMA 30" });
+        sma50Series = __makeMockLineSeries({ title: "SMA 50" });
+        sma200Series = __makeMockLineSeries({ title: "SMA 200" });
+        volSmaSeries = __makeMockLineSeries();
+        bbUpperSeries = __makeMockLineSeries();
+        bbLowerSeries = __makeMockLineSeries();
+
+        currentRawBars = Array.from({ length: 240 }, (_, i) => ({
+          time: 1700000000 + i * 86400,
+          open: 100 + i * 0.2,
+          high: 102 + i * 0.2,
+          low: 99 + i * 0.2,
+          close: 101 + i * 0.2,
+          volume: 100000
+        }));
+
+        const emaCalls = [];
+        const smaCalls = [];
+        const origCalcEMA = window.Indicators.calcEMA;
+        const origCalcSMA = window.Indicators.calcSMA;
+        window.Indicators.calcEMA = function(bars, period) {
+          emaCalls.push(period);
+          return origCalcEMA(bars, period);
+        };
+        window.Indicators.calcSMA = function(bars, period) {
+          smaCalls.push(period);
+          return origCalcSMA(bars, period);
+        };
+
+        initEventListeners();
+
+        const inp10 = __getEl("numEma10Period");
+        inp10.value = "14";
+        inp10.onchange({ target: inp10 });
+
+        emaCalls.length = 0;
+        smaCalls.length = 0;
+        const inp200 = __getEl("numSma200Period");
+        inp200.value = "999"; // out of range -> clamp to 400
+        inp200.onchange({ target: inp200 });
+
+        const saved = JSON.parse(__storageData["tv_indicator_config"] || "{}");
+        return {
+          ema10Period: indicatorConfig.ema10Period,
+          sma200Period: indicatorConfig.sma200Period,
+          inp200ClampedValue: inp200.value,
+          savedEma10Period: saved.ema10Period,
+          savedSma200Period: saved.sma200Period,
+          emaCallsAfterSecondEdit: emaCalls.slice(),
+          smaCallsAfterSecondEdit: smaCalls.slice(),
+          ema10Title: ema10Series.opts.title,
+          sma200Title: sma200Series.opts.title,
+          legEma10Text: __getEl("legEma10").querySelector(".leg-ma-label").textContent,
+          legSma200Text: __getEl("legSma200").querySelector(".leg-ma-label").textContent,
+        };
+        """
+        out = _run_node_ma_probe(scenario)
+        self.assertEqual(out["nonEmptyInnerHtmlWrites"], [])
+        res = out["result"]
+        self.assertEqual(res["ema10Period"], 14)
+        self.assertEqual(res["sma200Period"], 400)
+        self.assertEqual(res["inp200ClampedValue"], "400")
+        self.assertEqual(res["savedEma10Period"], 14)
+        self.assertEqual(res["savedSma200Period"], 400)
+        self.assertIn(14, res["emaCallsAfterSecondEdit"])
+        self.assertNotIn(10, res["emaCallsAfterSecondEdit"])
+        self.assertIn(400, res["smaCallsAfterSecondEdit"])
+        self.assertNotIn(200, res["smaCallsAfterSecondEdit"])
+        self.assertEqual(res["ema10Title"], "EMA 14")
+        self.assertEqual(res["sma200Title"], "SMA 400")
+        self.assertEqual(res["legEma10Text"], "EMA14")
+        self.assertEqual(res["legSma200Text"], "SMA400")
+
+    def test_node_vm_insert_ma_respect_overlay_series_and_lifecycle_cleanup(self):
+        scenario = """
+        chart = __mockChart;
+        candleSeries = __mockCandleSeries;
+        ema10Series = __makeMockLineSeries({ title: "EMA 10" });
+        const origEma10Ref = ema10Series;
+
+        activeTimeframe = "1D";
+        activeSymbol = "NVDA";
+        currentRawBars = Array.from({ length: 60 }, (_, i) => ({
+          time: 1700000000 + i * 86400,
+          open: 100 + i * 0.5,
+          high: 101 + i * 0.5,
+          low: 99 + i * 0.5,
+          close: 100.5 + i * 0.5,
+          volume: 100000
+        }));
+
+        const cand1 = { maType: "EMA", period: 14, trend: "above", score: 0.9, bounces: 4, touches: 4, regimeBars: 30, lastMaValue: 120 };
+        const cand2 = { maType: "SMA", period: 33, trend: "below", score: 0.8, bounces: 3, touches: 4, regimeBars: 22, lastMaValue: 125 };
+
+        renderMaRespectResults([cand1, cand2]);
+        const row0 = __getEl("maRespectResults").children[0];
+        const insertBtn = row0.children[6].children[0];
+        const insertBtnText = insertBtn.textContent;
+
+        // Click "插入圖表" button on row 0 -> must add dedicated line series without touching ema10Series
+        insertBtn.onclick({ stopPropagation: () => {} });
+        const addedAfterFirst = __addedOverlaySeries.length;
+        const removedAfterFirst = __removedOverlaySeries.length;
+        const firstSeries = __addedOverlaySeries[0];
+        const sameEma10Ref = (ema10Series === origEma10Ref);
+
+        // Insert a second candidate -> must remove prior overlay series first
+        insertMaRespectOverlaySeries(cand2);
+        const addedAfterSecond = __addedOverlaySeries.length;
+        const removedAfterSecond = __removedOverlaySeries.length;
+        const firstRemovedMatches = (__removedOverlaySeries[0] === firstSeries);
+        const secondSeries = __addedOverlaySeries[1];
+
+        // Cleanup 1: closing panel removes active overlay series
+        closeMaRespectPanelHandler();
+        const removedAfterClose = __removedOverlaySeries.length;
+
+        // Cleanup 2: switchSymbol removes active overlay series (and clears currentRawBars until next history load)
+        const savedBars = currentRawBars.slice();
+        insertMaRespectOverlaySeries(cand1);
+        switchSymbol("NASDAQ:MSFT");
+        const removedAfterSwitchSymbol = __removedOverlaySeries.length;
+
+        // Cleanup 3: switchChartEngine removes active overlay series
+        currentRawBars = savedBars;
+        insertMaRespectOverlaySeries(cand1);
+        switchChartEngine("C");
+        const removedAfterSwitchEngine = __removedOverlaySeries.length;
+
+        // Cleanup 4: switching timeframe to non-1D/1W via applyDateRange clears overlay series
+        currentEngine = "A";
+        activeTimeframe = "1D";
+        currentRawBars = savedBars;
+        insertMaRespectOverlaySeries(cand1);
+        applyDateRange("5D");
+        const removedAfterTimeframe = __removedOverlaySeries.length;
+
+        return {
+          insertBtnText,
+          addedAfterFirst,
+          removedAfterFirst,
+          firstOpts: firstSeries ? firstSeries.opts : null,
+          firstDataLen: firstSeries ? firstSeries._data.length : 0,
+          sameEma10Ref,
+          addedAfterSecond,
+          removedAfterSecond,
+          firstRemovedMatches,
+          secondOpts: secondSeries ? secondSeries.opts : null,
+          secondDataLen: secondSeries ? secondSeries._data.length : 0,
+          removedAfterClose,
+          removedAfterSwitchSymbol,
+          removedAfterSwitchEngine,
+          removedAfterTimeframe,
+        };
+        """
+        out = _run_node_ma_probe(scenario)
+        self.assertEqual(out["alertCalls"], 0)
+        self.assertEqual(out["nonEmptyInnerHtmlWrites"], [])
+        res = out["result"]
+        self.assertEqual(res["insertBtnText"], "插入圖表")
+        self.assertEqual(res["addedAfterFirst"], 1)
+        self.assertEqual(res["removedAfterFirst"], 0)
+        self.assertEqual(res["firstOpts"]["color"], "#26a69a")
+        self.assertEqual(res["firstOpts"]["title"], "EMA14 (Respect)")
+        self.assertGreater(res["firstDataLen"], 40)
+        self.assertTrue(res["sameEma10Ref"])
+
+        self.assertEqual(res["addedAfterSecond"], 2)
+        self.assertEqual(res["removedAfterSecond"], 1)
+        self.assertTrue(res["firstRemovedMatches"])
+        self.assertEqual(res["secondOpts"]["color"], "#ef5350")
+        self.assertEqual(res["secondOpts"]["title"], "SMA33 (Respect)")
+        self.assertGreater(res["secondDataLen"], 20)
+
+        self.assertEqual(res["removedAfterClose"], 2)
+        self.assertEqual(res["removedAfterSwitchSymbol"], 3)
+        self.assertEqual(res["removedAfterSwitchEngine"], 4)
+        self.assertEqual(res["removedAfterTimeframe"], 5)
 
 
 if __name__ == "__main__":
